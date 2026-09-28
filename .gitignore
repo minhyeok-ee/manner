@@ -46,3 +46,8 @@ Thumbs.db
 #   detector/test_samples/     외부 검증용 클립 (9MB). 저장소만 받아도 재현 테스트 가능
 #   detector/paths.py          경로 정의 — 구조 변경 시 여기만 고치면 됨
 # ----------------------------------------------------------------
+
+*.pptx
+.gitignore
+*.rar
+.claude

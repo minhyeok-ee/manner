@@ -42,6 +42,7 @@ import paths
 from array_processing import gcc_phat, delay_and_sum, PAIRS, C
 from finalize_model import base_features_from_y, MODE
 from train_modulation import modulation_features
+import masking
 
 MAGIC0, MAGIC1 = 0xA5, 0x5A
 FRAME = 12
@@ -59,6 +60,24 @@ CLS_UP, CLS_DOWN = 4, 13
 CLS_HOP_SEC = 0.5       # 분류 주기
 CLS_SR = 16000          # 모델 입력 샘플레이트
 LOC_GATE_DB = -60.0     # 이보다 조용하면 위치추정을 건너뛴다 (점이 튀는 것 방지)
+
+# [시도했다가 뺀 것] 위치추정 전 고역통과(200Hz)
+#   동기: 무음 측정에서 120Hz 험이 기저 대비 +43~51dB 로 나와 GCC-PHAT 을
+#         오염시킬 것이라 판단.
+#   결과: 효과 없음. 험을 신호의 2배로 넣어도 위치 오차가 0~1cm 로 동일.
+#   이유: PHAT 가중이 이미 R /= |R| 로 스펙트럼을 백색화하므로 협대역 험이
+#         자동으로 무력화된다. 애초에 PHAT 이 그러라고 있는 것.
+#   -> 아무 일도 하지 않는 코드를 남기지 않기 위해 제거함. 다시 넣지 말 것.
+
+# [알려진 편향] 아래 격자는 z 를 GRID_Z 로 고정한다.
+#   실제 음원이 그보다 높으면 추정 (x,y) 가 체계적으로 '중심 쪽'으로 끌려온다.
+#     실제 z=15cm -> 오차 0~1cm      (가정과 일치)
+#     실제 z=30cm -> 오차 4cm
+#     실제 z=50cm -> 오차 9cm
+#     실제 z=80cm -> 오차 12cm       (사분면은 맞지만 크기가 절반 이하)
+#   실사용(림 위 10~25cm)에서는 문제가 안 되고, z 오차는 빔포밍 성능에
+#   영향이 없다(측정상 손실 0.0dB). 스피커로 테스트할 때만 높이를 의식할 것.
+GRID_Z = 0.15
 TRAIL = 25              # 잔상 개수
 
 
@@ -198,6 +217,13 @@ def main():
     ap.add_argument("--thr", type=float, default=None, help="방귀 판정 임계값")
     ap.add_argument("--model", default="fart_detector_v7_aug.joblib")
     ap.add_argument("--no-gain-cal", action="store_true", help="이득 보정 끄기")
+    ap.add_argument("--no-mask", action="store_true", help="마스킹 출력 끄기")
+    ap.add_argument("--volume", type=float, default=-24.0,
+                    help="마스킹 기본 음량 dBFS (기본 -24)")
+    ap.add_argument("--on-thr", type=float, default=None, help="마스킹 켜는 확률")
+    ap.add_argument("--off-thr", type=float, default=0.35, help="마스킹 끄는 확률")
+    ap.add_argument("--hangover", type=float, default=6.0,
+                    help="마지막 탐지 후 마스킹 유지 시간(초)")
     a = ap.parse_args()
 
     cfg = json.load(open(CFG_PATH, encoding="utf-8"))
@@ -213,10 +239,9 @@ def main():
     print(f"모델 {a.model}  임계값 {thr:.3f}")
     print(f"샘플레이트 {fs}Hz  이득보정 {'끔' if a.no_gain_cal else '켬'}")
 
-    # (x,y) 격자. z 는 15cm 로 고정.
     gx = np.arange(-0.34, 0.341, 0.02)
     pts = np.stack(np.meshgrid(gx, gx, indexing="ij"), -1).reshape(-1, 2)
-    grid = np.hstack([pts, np.full((len(pts), 1), 0.15)])
+    grid = np.hstack([pts, np.full((len(pts), 1), GRID_Z)])
     dmat = np.linalg.norm(grid[:, None, :] - mics[None, :, :], axis=2) / C
 
     def build_idx(lags):
@@ -279,10 +304,31 @@ def main():
                                             style=QtCore.Qt.DashLine))
     prob_plot.addItem(thr_line)
 
+    # ---------------- 마스킹 엔진 ----------------
+    engine = None
+    if not a.no_mask:
+        try:
+            import sounddevice as sd
+            osr = int(sd.query_devices(kind="output")["default_samplerate"])
+            gate = masking.SessionGate(
+                on_thr=a.on_thr if a.on_thr is not None else thr,
+                off_thr=a.off_thr, hangover_s=a.hangover)
+            engine = masking.MaskingEngine(sr=osr, base_db=a.volume, gate=gate)
+            engine.start()
+            print(f"마스킹 출력 켜짐: {osr}Hz, 기본 {a.volume:.0f}dBFS, "
+                  f"on={gate.on_thr:.2f} off={gate.off_thr:.2f} "
+                  f"행오버 {a.hangover:.0f}s")
+        except Exception as e:
+            print("마스킹 출력 비활성:", e)
+            engine = None
+    else:
+        print("마스킹 출력 꺼짐 (--no-mask)")
+
     hist = deque(maxlen=TRAIL)
     prob_hist = deque([0.0] * 120, maxlen=120)
-    state = {"pos": np.array([0.0, 0.0, 0.15]), "prob": 0.0,
-             "hit_until": 0.0, "busy": False}
+    state = {"pos": np.array([0.0, 0.0, GRID_Z]), "prob": 0.0,
+             "hit_until": 0.0, "mask_on": False, "mask_left": 0.0,
+             "level_db": -99.0}
 
     # ---------------- 분류 워커 ----------------
     def classify_loop():
@@ -306,8 +352,13 @@ def main():
                 pr = float(bundle["model"].predict_proba(
                     bundle["scaler"].transform(f.reshape(1, -1)))[0][1])
                 state["prob"] = pr
+                state["level_db"] = float(
+                    20 * np.log10(np.sqrt(np.mean(bf ** 2)) + 1e-12))
                 if pr >= thr:
                     state["hit_until"] = time.time() + 1.5
+                if engine is not None:
+                    state["mask_on"] = engine.update(pr, state["level_db"])
+                    state["mask_left"] = engine.gate.remaining()
             except Exception as e:      # 데모가 통째로 죽지 않게
                 print("classify error:", e)
 
@@ -344,14 +395,23 @@ def main():
         prob_curve.setData(np.arange(len(prob_hist)), list(prob_hist))
         lab_prob.setText(f"확률  {state['prob']:.3f}")
 
-        if time.time() < state["hit_until"]:
-            win.setBackground("#0d5a1e")
+        recent = time.time() < state["hit_until"]
+        if state["mask_on"]:
+            win.setBackground("#0f6b24" if recent else "#0b4a19")
+            txt = "방귀 탐지!" if recent else "마스킹 중"
+            lab_state.setText(
+                f'<span style="color:#b6ffc4">{txt}</span>')
+        elif recent:
+            win.setBackground("#0f6b24")
             lab_state.setText('<span style="color:#b6ffc4">방귀 탐지!</span>')
         else:
             win.setBackground("#111318")
             lab_state.setText('<span style="color:#8a90a0">대기 중</span>')
 
-        lab_rx.setText(f"수신 {reader.rx/1000:.0f}k 샘플   손실 {reader.lost}")
+        lab_rx.setText(
+            f"수신 {reader.rx/1000:.0f}k   손실 {reader.lost}   "
+            f"레벨 {state['level_db']:.0f}dBFS   "
+            + (f"마스킹 {state['mask_left']:.1f}s" if state["mask_on"] else "마스킹 --"))
 
     timer = QtCore.QTimer()
     timer.timeout.connect(update)
@@ -359,6 +419,8 @@ def main():
 
     def on_quit():
         reader.stop.set()
+        if engine is not None:
+            engine.stop()
     app.aboutToQuit.connect(on_quit)
 
     print("창을 닫거나 Ctrl+C 로 종료")
