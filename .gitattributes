@@ -1,0 +1,14 @@
+# 저장소의 텍스트는 전부 LF 다. Windows(core.autocrlf=true)와 WSL/Linux 를 섞어 써도
+# 줄바꿈이 바뀌지 않도록 여기서 고정한다.
+* text=auto eol=lf
+
+*.joblib binary
+*.npz binary
+*.npy binary
+*.wav binary
+*.flac binary
+*.mp3 binary
+*.m4a binary
+*.png binary
+*.jpg binary
+*.docx binary
