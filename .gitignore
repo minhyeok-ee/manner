@@ -63,3 +63,6 @@ desktop.ini
 #   data/raw/urine_real/sources.csv, ATTRIBUTION.txt   받은 파일의 출처와 CC 라이선스 표기
 # 녹음 파일 자체와, 화장실 녹음 파일명(기여자 ID)이 든 목록(urine_exclude.txt 등)은 올리지 않는다.
 # ----------------------------------------------------------------
+
+# 발표 자료
+*.pptx
