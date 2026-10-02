@@ -41,6 +41,16 @@ def clip_path(r):
                         "fart" if r["label"] == "1" else "not_fart", r["clip"])
 
 
+def zero_run_frac(y, min_run=16):
+    """1ms(16샘플) 이상 '연속' 0인 샘플 비율 = 무음 패딩.
+    낱개의 0은 16bit 양자화로 조용한 소리에서도 생긴다. 그걸 세면 클래스의 레벨 차이가
+    패딩 지름길처럼 보여서(AUC 0.76) 실제로는 패딩이 없는데도 '실패'가 떴다."""
+    z = np.r_[0, (y == 0.0).astype(np.int8), 0]
+    d = np.diff(z)
+    runs = np.where(d == -1)[0] - np.where(d == 1)[0]
+    return float(runs[runs >= min_run].sum()) / max(len(y), 1)
+
+
 def measure(rows):
     zf, rms = [], []
     for r in rows:
@@ -50,7 +60,7 @@ def measure(rows):
             continue
         if y.ndim > 1:
             y = y.mean(axis=1)
-        zf.append(float(np.mean(y == 0.0)))
+        zf.append(zero_run_frac(y))
         rms.append(float(np.sqrt(np.mean(y ** 2))))
     return np.array(zf), np.array(rms)
 

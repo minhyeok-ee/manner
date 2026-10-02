@@ -36,7 +36,8 @@ import soundfile as sf
 BASE = os.path.dirname(os.path.abspath(__file__))
 SRC_POS = paths.RAW_POS
 SRC_NEG = paths.RAW_NEG
-OUT_DIR = paths.dataset("dataset_v4")
+OUT_DIR = paths.DATASET          # 기본 dataset_v4. 다른 스크립트처럼 FART_DS 를 따른다
+                                 # (고정해 두면 FART_DS 로 시험 빌드할 때 실제 v4와 그 캐시를 덮어쓴다)
 
 SR = 16000
 WIN_SEC = 1.0
@@ -287,12 +288,21 @@ def build():
     manifest = []
     stats = {}
 
+    # 클립을 다시 만들면 특징 캐시(*.npz)는 낡은 것이 된다. 학습 스크립트들이 캐시를
+    # '있기만 하면' 재사용하므로 여기서 지워 두어야 낡은 특징으로 학습하지 않는다.
+    if os.path.isdir(OUT_DIR):
+        for f in os.listdir(OUT_DIR):
+            if f.endswith(".npz"):
+                os.remove(os.path.join(OUT_DIR, f))
+
     for part in ("train", "val", "test"):
         d = os.path.join(OUT_DIR, part)
         os.makedirs(os.path.join(d, "fart"), exist_ok=True)
         os.makedirs(os.path.join(d, "not_fart"), exist_ok=True)
 
-        prng = random.Random(SEED + hash(part) % 10000)
+        # hash(str)은 파이썬 실행마다 값이 달라(PYTHONHASHSEED) 같은 데이터셋을 다시 만들 수 없었다.
+        # 문자열 시드는 실행과 무관하게 같은 난수열을 준다.
+        prng = random.Random(f"{SEED}-{part}")
         bg = BackgroundPool(neg_split[part], prng)
 
         n_pos = n_neg = n_fail = 0
