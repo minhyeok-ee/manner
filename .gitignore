@@ -56,4 +56,10 @@ desktop.ini
 #   detector/models/*.joblib   배포 모델 (각 1.3MB). 실제 산출물이라 버전 관리 가치가 큼
 #   detector/test_samples/     외부 검증용 클립 (9MB). 저장소만 받아도 재현 테스트 가능
 #   detector/paths.py          경로 정의 — 구조 변경 시 여기만 고치면 됨
+#
+# detector/data/ 안에서 예외로 추적하는 것 (사람이 만든 것이라 다시 만들 수 없음. git add -f 로 넣었다):
+#   data/urine_sources/urine_labels*.csv        Freesound 녹음 구간 라벨 (팀원 2명이 청취)
+#   data/urine_sources/freesound_candidates.csv 후보 목록
+#   data/raw/urine_real/sources.csv, ATTRIBUTION.txt   받은 파일의 출처와 CC 라이선스 표기
+# 녹음 파일 자체와, 화장실 녹음 파일명(기여자 ID)이 든 목록(urine_exclude.txt 등)은 올리지 않는다.
 # ----------------------------------------------------------------
