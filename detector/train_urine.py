@@ -971,7 +971,12 @@ def main():
                     "n_nodes": int(n_nodes)},
         "dataset": {"sources": sorted(k for k in D if not k.endswith("_rev")),
                     "negatives": os.path.basename(DS) if D.get("v4") else None,
-                    "urine": os.path.basename(UDS), "exclude": sorted(excl)},
+                    "urine": os.path.basename(UDS),
+                    # 제외 목록은 녹음 기여자 ID 가 든 파일명이라 번들에는 개수와 지문만 남긴다.
+                    # (목록 자체는 data/urine_exclude.txt, 빌드 기록은 urine_v1/build_info.json)
+                    "exclude_n": len(excl),
+                    "exclude_sha256": hashlib.sha256(
+                        "\n".join(sorted(excl)).encode("utf-8")).hexdigest()},
         "positive": "소변 시작음: 실제(Freesound, 사람이 확인하고 에너지 상승에 맞춘 시작 순간) + "
                     "합성(Deusto, 물줄기 상승 10~200ms). 시작 위치는 1초 창의 0.05~0.65s",
         "train_options": {"pos": a.pos, "with_steady": bool(a.with_steady),
