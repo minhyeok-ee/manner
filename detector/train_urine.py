@@ -42,6 +42,10 @@
     python train_urine.py --with-steady       # 정상상태 창도 양성으로 학습
     python train_urine.py --reverb            # v7처럼 양쪽 클래스 잔향 증강
     python train_urine.py --no-v4 --cv        # dataset_v4 없이 임시 평가 (실제 녹음 내부 음성만)
+
+저장 이름 (배포 설정 --reverb + 실제/합성 + dataset_v4 일 때만 models/ 에 저장한다):
+    --with-steady 있음 -> models/urine_detector_v1.joblib   제품 모델 (시작음 + 정상상태)
+    --with-steady 없음 -> models/urine_onset_v1.joblib      시작음 전용 참고 모델
 """
 
 import os
@@ -79,7 +83,9 @@ URINE_REV_CACHE = os.path.join(UDS, "features_urine_reverb.npz")
 REAL_CACHE = os.path.join(UDS, "features_real.npz")
 REAL_REV_CACHE = os.path.join(UDS, "features_real_reverb.npz")
 V4_FALLBACK = os.path.join(UDS, "features_v4_aligned.npz")
-MODEL_OUT = paths.model("urine_detector_v1.joblib")
+# 기본 저장 이름. 제품에 쓰는 것은 정상상태까지 학습한 모델(--with-steady)이라 그쪽이 v1 이름을 갖는다.
+MODEL_OUT = paths.model("urine_detector_v1.joblib")         # --with-steady (제품 모델)
+MODEL_OUT_ONSET = paths.model("urine_onset_v1.joblib")      # 시작음만 학습 (참고용)
 FART_MODEL = paths.model("fart_detector_v7_aug.joblib")
 TARGET_RECALLS = (0.80, 0.85, 0.90)
 SPLITS = ("train", "val", "test")
@@ -902,8 +908,7 @@ def main():
         print("\n  배포 설정(--reverb, 실제+합성, dataset_v4 포함)이 아니므로 models/ 에 저장하지 않습니다. "
               "(이 설정을 저장하려면 --model-out <경로>)")
         return
-    out_path = a.model_out or (MODEL_OUT.replace(".joblib", "_steady.joblib") if a.with_steady
-                               else MODEL_OUT)
+    out_path = a.model_out or (MODEL_OUT if a.with_steady else MODEL_OUT_ONSET)
     budget = real_budget(D, a, []) if has_real else None
     tr = train_set(D, a, [], budget)
     print("\n" + "=" * 80)

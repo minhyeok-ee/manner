@@ -15,5 +15,6 @@ pillow==12.3.0      # label_urine.py: 스펙트로그램 이미지
 matplotlib==3.11.2
 
 # live_demo.py (실시간 데모) 만 필요. 보드와 화면이 있는 PC 에서 설치:
-#   pyserial
-#   pyqtgraph + PyQt (또는 PySide)
+#   pyserial                       보드에서 4채널 스트림 받기
+#   pyqtgraph + PyQt (또는 PySide)  화면
+#   sounddevice                    마스킹 음 출력 (masking.py)

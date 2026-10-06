@@ -18,6 +18,11 @@
   - 히스테리시스(on/off 임계값 분리)로 채터링 방지
   - 행오버: 용변은 한 번으로 끝나지 않으므로 마지막 탐지 후 일정 시간 유지
 
+[게이트를 밖에서 정할 때]
+  제품 경로(runtime.ProductGate)는 '켤지 말지'를 이미 정해서 넘긴다. 그때는 update() 대신
+  drive(active, level_db) 를 쓴다. level_db 에는 세션이 열린 순간(마스킹 음이 나오기 전)의
+  입력 레벨을 넘긴다. 마스킹 중의 레벨을 넘기면 마스킹 음 자신의 크기를 따라가게 된다.
+
 단독 실행(소리만 들어보기):
     python masking.py --demo
 """
@@ -30,6 +35,9 @@ import numpy as np
 from scipy.signal import butter, sosfilt, sosfilt_zi
 
 BLOCK = 1024
+ATTACK_S = 0.3          # 켤 때 페이드 시상수 (초)
+RELEASE_S = 2.5         # 끌 때 페이드 시상수 (초)
+LEVEL_REF_DB = -45.0    # 적응 음량의 기준 레벨 (dBFS)
 
 
 class SessionGate:
@@ -39,7 +47,7 @@ class SessionGate:
     """
 
     def __init__(self, on_thr=0.70, off_thr=0.35, hangover_s=6.0,
-                 attack_s=0.3, release_s=2.5):
+                 attack_s=ATTACK_S, release_s=RELEASE_S):
         self.on_thr = on_thr
         self.off_thr = off_thr
         self.hangover = hangover_s
@@ -121,24 +129,50 @@ class Masker:
         return (y * env * self.scale).astype(np.float32)
 
 
+def mask_gain(active, level_db, base, adapt_db):
+    """마스킹 목표 이득(선형). 꺼져 있으면 0.
+    level_db(탐지된 소리의 레벨, dBFS)가 있으면 기준(-45dBFS)보다 큰 만큼의 절반을
+    ±adapt_db 안에서 더한다."""
+    if not active:
+        return 0.0
+    g = base
+    if level_db is not None:
+        # 기준(-45dBFS) 대비 소리가 크면 마스킹도 키운다 (상한 있음)
+        adj = np.clip((level_db - LEVEL_REF_DB) * 0.5, -adapt_db, adapt_db)
+        g *= 10 ** (adj / 20.0)
+    return float(g)
+
+
 class MaskingEngine:
-    """세션 게이트 결과에 따라 마스킹 음을 페이드 인/아웃 하며 재생."""
+    """세션 게이트 결과에 따라 마스킹 음을 페이드 인/아웃 하며 재생.
+
+    게이트는 두 가지로 쓸 수 있다.
+      update(prob, level_db)   : 안에 든 SessionGate 가 확률을 보고 정한다 (예전 방식)
+      drive(active, level_db)  : 밖에서 정한 결과를 그대로 따른다 (runtime.ProductGate)
+    페이드 시상수는 attack_s / release_s 로 준다. 안 주면 gate 를 넘긴 경우 그 gate 의 값,
+    아니면 기본값(0.3초 / 2.5초)."""
 
     def __init__(self, sr=44100, device=None, base_db=-24.0,
-                 adapt_db=6.0, gate=None):
+                 adapt_db=6.0, gate=None, attack_s=None, release_s=None):
         import sounddevice as sd
         self.sd = sd
         self.sr = sr
         self.base = 10 ** (base_db / 20.0)
         self.adapt_db = adapt_db
-        self.gate = gate or SessionGate()
+        if attack_s is None:
+            attack_s = gate.attack if gate is not None else ATTACK_S
+        if release_s is None:
+            release_s = gate.release if gate is not None else RELEASE_S
+        self.attack = float(attack_s)
+        self.release = float(release_s)
+        self.gate = gate or SessionGate()      # update() 에서만 쓴다
         self.mask = Masker(sr)
         self.gain = 0.0
         self.target = 0.0
         self.lock = threading.Lock()
         # 페이드 계수 (블록당)
-        self.k_up = 1 - np.exp(-BLOCK / (sr * self.gate.attack))
-        self.k_dn = 1 - np.exp(-BLOCK / (sr * self.gate.release))
+        self.k_up = 1 - np.exp(-BLOCK / (sr * self.attack))
+        self.k_dn = 1 - np.exp(-BLOCK / (sr * self.release))
         self.stream = self.sd.OutputStream(
             samplerate=sr, channels=2, blocksize=BLOCK,
             dtype="float32", device=device, callback=self._cb)
@@ -171,15 +205,19 @@ class MaskingEngine:
         """분류 결과를 넣으면 게이트를 갱신하고 목표 음량을 정한다.
         level_db: 탐지된 소리의 레벨(dBFS). 있으면 마스킹 음량을 적응시킨다."""
         active = self.gate.update(prob)
-        g = 0.0
-        if active:
-            g = self.base
-            if level_db is not None:
-                # 기준(-45dBFS) 대비 소리가 크면 마스킹도 키운다 (상한 있음)
-                adj = np.clip((level_db + 45.0) * 0.5, -self.adapt_db, self.adapt_db)
-                g *= 10 ** (adj / 20.0)
+        g = mask_gain(active, level_db, self.base, self.adapt_db)
         with self.lock:
-            self.target = float(g)
+            self.target = g
+        return active
+
+    def drive(self, active, level_db=None):
+        """밖에서 정한 게이트 결과(active)를 그대로 따른다. 안의 SessionGate 는 건드리지 않는다.
+        level_db: 세션이 열린 창의 입력 레벨(dBFS, 마스킹 음이 나오기 전). 음량 공식은 update 와 같다.
+        세션 동안 같은 값을 계속 넘기면 음량이 마스킹 음 자신을 따라 흔들리지 않는다."""
+        active = bool(active)
+        g = mask_gain(active, level_db, self.base, self.adapt_db)
+        with self.lock:
+            self.target = g
         return active
 
 

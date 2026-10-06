@@ -77,9 +77,13 @@ def simulate_array(src_signal, src_pos, mics, fs=FS, rt60=0.0, drr_db=6.0,
 
 
 # ------------------------------------------------------------ GCC-PHAT
-def gcc_phat(a, b, fs=FS, max_shift=None, interp=4):
+def gcc_phat(a, b, fs=FS, max_shift=None, interp=4, band=None):
     """두 채널의 GCC-PHAT 상관 함수와 지연축을 반환.
-    PHAT 가중(크기를 1로 정규화)이 잔향에 대한 강인성을 만든다."""
+    PHAT 가중(크기를 1로 정규화)이 잔향에 대한 강인성을 만든다.
+
+    band=(fmin, fmax) 를 주면 그 대역(Hz) 밖의 빈을 0 으로 만든다. PHAT 은 모든 빈의 크기를
+    1 로 맞추므로, 신호가 없는 대역(잡음뿐인 고역, 험이 있는 저역)도 신호 대역과 같은 무게로
+    들어온다. 대역을 제한하면 그 빈들이 상관을 흐리지 않는다. None 이면 예전과 완전히 같다."""
     n = 1
     while n < len(a) + len(b):
         n <<= 1
@@ -87,6 +91,9 @@ def gcc_phat(a, b, fs=FS, max_shift=None, interp=4):
     B = np.fft.rfft(b, n=n)
     R = A * np.conj(B)
     R /= np.abs(R) + 1e-10                     # PHAT: 위상만 사용
+    if band is not None:
+        f = np.fft.rfftfreq(n, d=1.0 / fs)
+        R[(f < band[0]) | (f > band[1])] = 0.0
     cc = np.fft.irfft(R, n=n * interp)
     if max_shift is None:
         max_shift = n // 2
