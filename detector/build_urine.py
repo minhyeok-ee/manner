@@ -424,6 +424,10 @@ def build(devices=DEVICES):
     if excl:
         print(f"제외 목록 {len(excl)}개 적용 ({EXCLUDE_FILE})")
 
+    # 원천 폴더 확인은 지우기 '전에' 한다. 원천이 없으면 여기서 멈추고(SystemExit),
+    # 이미 만들어 둔 데이터셋은 그대로 남는다. (예전에는 지운 뒤에 확인해서 데이터셋만 사라졌다.)
+    src, silence = list_sources(devices)
+
     # 이전 빌드의 wav/특징 캐시가 남아 있으면 manifest와 어긋난다 -> 이 스크립트 산출물만 비움
     for part in ("train", "val", "test"):
         shutil.rmtree(os.path.join(OUT_DIR, part), ignore_errors=True)
@@ -433,7 +437,6 @@ def build(devices=DEVICES):
             os.remove(p)
 
     rng = random.Random(SEED)
-    src, silence = list_sources(devices)
     floors = {d: device_floor_db(p) for d, p in silence.items()}
     print("기기 잡음바닥(f_0, 200ms p95):",
           {d: round(v, 1) for d, v in floors.items()})

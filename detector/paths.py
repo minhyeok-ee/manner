@@ -9,11 +9,11 @@
       data/
         raw/{fart, not_fart}     원본 녹음 (대체 불가)
         raw/urine_sim/           Deusto 모의 배뇨음 (펌프 1~50 ml/s, CC BY)
+        raw/urine_real/          Freesound 실제 소변 녹음 (download_freesound.py)
         dataset_v4/              현행 학습 데이터셋 + 특징 캐시
-        urine_v1/                소변 시작음 데이터셋 (build_urine.py 생성)
+        urine_v1/                소변 데이터셋 + 특징/스트림 캐시 (build_urine.py, build_urine_real.py)
       models/                    학습된 모델
       test_samples/              외부 검증용 클립
-      legacy/                    구버전 참고용 (동작 보장 안 함)
       *.py                       파이프라인 (서로 임포트하므로 평면 유지)
 
 환경변수 FART_DS 로 데이터셋 버전을, URINE_DS 로 소변 데이터셋 위치를 바꿀 수 있다.
