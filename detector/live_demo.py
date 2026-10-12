@@ -357,6 +357,98 @@ def rate_message(status, measured, fs_eff, nominal):
         bar])
 
 
+# ====================================================================== 기록 (--record)
+class Recorder:
+    """보드에서 받은 4채널 원본(int16, 이득 보정 전)을 WAV 로 저장한다.
+
+    실험에서 '안 잡힌다 / 너무 잡힌다'를 임계값 탓으로 돌리기 전에, 마이크가 실제로 들은 소리를
+    replay_array.py 로 다시 돌려 봐야 한다 (레벨, 험, 마스킹 음이 얼마나 섞였는지).
+    쓰기는 따로 스레드에서 한다: 수신 스레드가 디스크에 막혀 프레임을 잃으면 안 된다.
+    헤더의 샘플레이트는 수신율 확인이 끝난 뒤의 실효값을 쓴다 (그 전에 온 샘플은 모아 둔다)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.n_frames = 0                    # 지금까지 넘겨받은 프레임 수 (hop 기록의 wav_s 계산용)
+        self.fs = None
+        self.error = None
+        self._q = queue.Queue()
+        self._sf = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def write(self, pcm):
+        self.n_frames += len(pcm)
+        self._q.put(pcm)
+
+    def set_rate(self, fs):
+        if self.fs is None and fs:
+            self.fs = float(fs)
+
+    def _run(self):
+        import soundfile as sf
+        pending = []
+        while True:
+            item = self._q.get()
+            if item is None:
+                break
+            try:
+                if self._sf is None:
+                    pending.append(item)
+                    if self.fs is None:
+                        continue
+                    self._sf = sf.SoundFile(self.path, "w", samplerate=int(round(self.fs)),
+                                            channels=NCH, subtype="PCM_16")
+                    for blk in pending:
+                        self._sf.write(blk)
+                    pending = []
+                else:
+                    self._sf.write(item)
+            except Exception as e:           # 디스크 오류로 데모가 죽으면 안 된다
+                self.error = f"{type(e).__name__}: {e}"
+                break
+        if self._sf is not None:
+            self._sf.close()
+
+    def close(self):
+        self._q.put(None)
+        self._thread.join(timeout=5.0)
+
+
+class HopLog:
+    """hop 마다 한 줄씩 CSV 로 남긴다 (화면이 있는 모드에서도). wav_s 는 같은 --record 의 WAV 에서의 시각."""
+
+    def __init__(self, path, names, recorder=None):
+        import csv
+        self.names = list(names)
+        self.recorder = recorder
+        self._fh = open(path, "w", newline="", encoding="utf-8-sig")
+        self._w = csv.writer(self._fh)
+        head = ["t", "wav_s", "status", "level_db", "channel"]
+        for n in self.names:
+            head += [f"{n}_prob", f"{n}_hit", f"{n}_trigger"]
+        head += ["gate_on", "mask_on", "opened_by", "elapsed_s", "remaining_s", "zone_ratio", "zone_pass",
+                 "period_s", "proc_ms", "note"]
+        self._w.writerow(head)
+
+    def __call__(self, h):
+        rec = self.recorder
+        wav_s = "" if rec is None or not rec.fs else f"{rec.n_frames / rec.fs:.2f}"
+        row = [f"{h.t:.2f}", wav_s, h.status or "ok",
+               "" if h.level_db is None else f"{h.level_db:.1f}",
+               "" if h.channel is None else h.channel]
+        for n in self.names:
+            p = h.probs.get(n)
+            row += ["" if p is None else f"{p:.4f}", int(bool(h.hits.get(n))), int(bool(h.triggers.get(n)))]
+        z = h.zone if (h.zone and h.zone.get("n_frames")) else None
+        row += [int(h.on), int(h.mask), h.opened_by or "", f"{h.elapsed_s:.1f}", f"{h.remaining_s:.1f}",
+                "" if z is None else f"{z['median_ratio']:.3f}", "" if z is None else f"{z['pass_frac']:.2f}",
+                f"{h.period_s:.3f}", f"{h.proc_ms:.0f}", h.note]
+        self._w.writerow(row)
+
+    def close(self):
+        self._fh.close()
+
+
 # ====================================================================== 입력원
 class Source:
     """입력원 공통 모양. 받은 샘플을 self.ring 에 (샘플, 채널) 블록으로 밀어 넣는다.
@@ -415,6 +507,7 @@ class Reader(Source):
         self.gains = np.asarray(gains, dtype=np.float32)
         self.n_open = 0                      # 포트를 연 횟수
         self._last_msg = None
+        self.recorder = None                 # --record: 받은 원본을 WAV 로 남긴다
 
     def describe(self):
         return f"시리얼 {self.port}"
@@ -493,6 +586,8 @@ class Reader(Source):
                         gone = int(d[d != 0].sum())
                         self.lost += gone
                     prev = int(seq[-1])
+                    if self.recorder is not None:
+                        self.recorder.write(pcm)
                     x = pcm.astype(np.float32) / 32768.0 * self.gains
                     self.ring.push(x)
                     self.rx += len(x)
@@ -508,6 +603,8 @@ class Reader(Source):
                             if was == "measuring" or status != "bad":
                                 self.rate = (status, fs_eff, r)
                                 say(rate_message(status, r, fs_eff, self.nominal_fs))
+                            if self.recorder is not None:
+                                self.recorder.set_rate(fs_eff or r)
                             self.error = None
                             self._last_msg = None
                 del buf[:used]
@@ -756,6 +853,7 @@ class Pipeline:
         self.view = None                     # 마지막 Hop
         self.dead = False                    # 루프가 예외로 끝났는가
         self.mask_on = False                 # 마지막으로 내린 마스킹 명령
+        self.hop_log = None                  # --record: hop 마다 부르는 기록 함수
         # 안쪽 상태
         self._t_prev = None
         self._total_prev = 0
@@ -1036,6 +1134,12 @@ class Pipeline:
                     break
                 now = clock.now()
                 h = self.step(now)
+                if self.hop_log is not None:
+                    try:
+                        self.hop_log(h)
+                    except Exception as e:   # 기록이 실패해도 판정은 계속한다
+                        say(f"[기록] hop 기록을 쓰지 못해 끕니다: {type(e).__name__}: {e}")
+                        self.hop_log = None
                 if on_hop is not None:
                     on_hop(h)
                 if max_s is not None and now >= max_s - 1e-9:
@@ -1422,6 +1526,9 @@ def build_parser():
     g.add_argument("--wav-stall", type=parse_stall, default=None, metavar="T,D",
                    help="시험용: 스트림 T초부터 D초 동안 샘플을 넣지 않는다 (입력 끊김 흉내)")
     g.add_argument("--no-gain-cal", action="store_true", help="이득 보정 끄기")
+    g.add_argument("--record", nargs="?", const="", default=None, metavar="NAME",
+                   help="실험 기록을 남긴다: data/rim/NAME.wav (보드에서 받은 4채널 원본) + NAME.csv (hop 별 판정). "
+                        "NAME 을 안 주면 날짜_시각. 나중에 replay_array.py 로 분석한다")
     g = ap.add_argument_group("판정")
     g.add_argument("--config", default=None, metavar="PATH",
                    help="게이트 설정 파일 (기본 product_gate.json)")
@@ -1565,6 +1672,20 @@ def main(argv=None):
 
     pipe = Pipeline(engine, source, mics, masker=masker,
                     clock=FileClock(source) if a.fast else WallClock(), max_mask_s=a.max_mask_s)
+
+    # 실험 기록 (--record)
+    recorder = hop_log = None
+    if a.record is not None:
+        import paths
+        rec_dir = os.path.join(paths.DATA, "rim")
+        os.makedirs(rec_dir, exist_ok=True)
+        base = os.path.join(rec_dir, a.record or time.strftime("%Y%m%d_%H%M%S"))
+        if a.wav is None:
+            recorder = Recorder(base + ".wav")
+            source.recorder = recorder
+        hop_log = HopLog(base + ".csv", pipe.names, recorder)
+        pipe.hop_log = hop_log
+        print(f"기록: {base}.csv (hop 별 판정)" + (f", {base}.wav (4채널 원본)" if recorder else ""))
     try:
         if a.headless:
             return run_headless(pipe, a)
@@ -1574,6 +1695,17 @@ def main(argv=None):
         source.close()
         if masker is not None:
             masker.stop()
+        if hop_log is not None:
+            hop_log.close()
+        if recorder is not None:
+            recorder.close()
+            if recorder.error:
+                print(f"[기록] WAV 저장 오류: {recorder.error}")
+            elif recorder.fs:
+                print(f"기록 저장: {recorder.path}  ({recorder.n_frames / recorder.fs:.1f}초, {recorder.fs:,.0f}Hz)\n"
+                      f"  분석: python replay_array.py \"{recorder.path}\"")
+            else:
+                print("[기록] 수신율이 정해지기 전에 끝나 WAV 를 저장하지 못했습니다.")
 
 
 if __name__ == "__main__":
