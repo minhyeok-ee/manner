@@ -54,7 +54,8 @@
     python live_demo.py --port COM8 --hangover 4 --min-session 10    # 게이트 값만 바꿔 보기
 
 보드가 있는 PC 에서 처음 돌릴 때 (순서대로):
-    1. pip install pyserial pyqtgraph PyQt5 sounddevice   그리고   python selfcheck.py
+    1. python -m pip install pyserial pyqtgraph PyQt5 sounddevice   그리고   python selfcheck.py
+         ('pip install ...' 만 치면 다른 파이썬에 깔릴 수 있다. 이 스크립트를 돌리는 그 python 으로 설치할 것)
     2. python live_demo.py --port COMx --headless --no-mask --seconds 30
          '수신율 52,082 프레임/초 ... 로 처리' 줄이 나오는가 (1/3 경고가 나오면 펌웨어 RAW_DECIMATION 확인),
          hop 줄이 0.5초마다 찍히는가, 요약의 '밀려서 건너뛴 hop' 과 '판정 오류' 가 0 인가
@@ -93,6 +94,12 @@ from array_processing import gcc_phat, PAIRS, C
 MAGIC0, MAGIC1 = 0xA5, 0x5A
 FRAME = 12
 NCH = 4
+
+
+def pip_hint(*pkgs):
+    """빠진 패키지를 '지금 이 스크립트를 돌리는 파이썬'에 설치하는 명령.
+    그냥 pip install 이라고 안내하면 PATH 의 다른 파이썬에 깔려서 계속 '없다'고 나온다 (실제로 그랬다)."""
+    return f'"{sys.executable}" -m pip install ' + " ".join(pkgs)
 
 # ---- 처리 파라미터 ------------------------------------------------------
 # 샘플 수는 전부 '실효 샘플레이트'(수신율 확인을 거친 값)에서 계산한다. 상수로 박아 두지 않는다.
@@ -1383,8 +1390,8 @@ def make_masker(a):
         print(f"마스킹 출력 켜짐: {osr}Hz, 기본 {a.volume:.0f}dBFS, 연속 최대 {a.max_mask_s:g}초")
         return eng
     except ImportError as e:
-        print(f"마스킹 출력 비활성: sounddevice 가 없습니다 ({e}). 판정과 화면은 그대로 동작합니다. "
-              "소리를 내려면 pip install sounddevice")
+        print(f"마스킹 출력 비활성: sounddevice 가 없습니다 ({e}). 판정과 화면은 그대로 동작합니다.\n"
+              f"  소리를 내려면: {pip_hint('sounddevice')}")
     except Exception as e:
         print("마스킹 출력 비활성:", e)
     return None
@@ -1476,7 +1483,8 @@ def main(argv=None):
             import pyqtgraph  # noqa: F401
         except ImportError as e:
             print(f"화면에 필요한 패키지가 없습니다 ({e}).\n"
-                  "  설치: pip install pyqtgraph PyQt5\n"
+                  f"  설치: {pip_hint('pyqtgraph', 'PyQt5')}\n"
+                  "  (그냥 'pip install ...' 은 다른 파이썬에 깔릴 수 있습니다. 위 줄을 그대로 실행하세요.)\n"
                   "  화면 없이 돌리려면 --headless 를 붙이세요.")
             return 2
     if a.wav is None:
@@ -1484,7 +1492,7 @@ def main(argv=None):
             import serial  # noqa: F401
         except ImportError as e:
             print(f"보드 연결에 필요한 pyserial 이 없습니다 ({e}).\n"
-                  "  설치: pip install pyserial\n"
+                  f"  설치: {pip_hint('pyserial')}\n"
                   "  녹음 파일로 돌리려면 --wav FILE 을 쓰세요.")
             return 2
 
