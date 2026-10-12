@@ -1680,6 +1680,13 @@ def main(argv=None):
         rec_dir = os.path.join(paths.DATA, "rim")
         os.makedirs(rec_dir, exist_ok=True)
         base = os.path.join(rec_dir, a.record or time.strftime("%Y%m%d_%H%M%S"))
+        # 같은 이름으로 다시 돌려도 앞의 기록을 덮어쓰지 않는다 (실제로 한 번 덮어써서 잃었다): _2, _3 ... 을 붙인다
+        first, k = base, 1
+        while os.path.exists(base + ".wav") or os.path.exists(base + ".csv"):
+            k += 1
+            base = f"{first}_{k}"
+        if k > 1:
+            print(f"기록: '{os.path.basename(first)}' 가 이미 있어 '{os.path.basename(base)}' 로 저장합니다.")
         if a.wav is None:
             recorder = Recorder(base + ".wav")
             source.recorder = recorder
