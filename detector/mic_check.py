@@ -1,0 +1,300 @@
+"""
+마이크 하나 시험 (차동 입력 회로 확인용)
+=========================================
+[왜] 새 차동 입력 회로(MCP6022, 차동 이득 12배)를 채널 하나(J1)에 먼저 붙여 본다. 이 회로로 풀려던 두 문제
+     (120 Hz 험, 너무 작은 입력)가 실제로 풀렸는지, 큰 소리에서 잘리지 않는지, 탐지기가 그 채널로 동작하는지를
+     한 번에 본다. 펌웨어는 그대로다 (보드는 4채널을 다 보내고, 여기서는 J1 채널만 판정에 쓴다).
+     이전 배선의 이득 보정값(array_config.json)은 새 회로에 맞지 않으므로 여기서는 쓰지 않는다.
+
+[0.5초마다 한 줄]
+  t | J1 레벨(1초 RMS / 피크, dBFS) | 200~8000Hz 대역 레벨 | 120Hz 험 | 다른 채널 레벨 | 소변·방귀 확률 | 게이트
+[끝나면 판정]
+  험    조용한 구간의 120 Hz 성분이 대역 잡음 바닥보다 낮은가        (이전 배선: 약 -80 dBFS, 네 채널 공통)
+  레벨  소리를 틀었을 때(대역 레벨 상위 10%) -55 dBFS 이상인가       (이전 배선: -72 ~ -83 dBFS)
+  잘림  샘플이 최대값에 닿은 적이 없는가
+  탐지  소변 / 방귀 세션이 몇 번, 언제 열렸는가
+[기록] data/rim/<이름>.wav (보드에서 받은 4채널 원본) + <이름>.csv (줄마다의 값). 같은 이름이 있으면 _2, _3 을 붙인다.
+       python mic_check.py --wav data/rim/<이름>.wav 로 같은 분석을 다시 돌릴 수 있다.
+
+실행 (detector 폴더에서):
+    python mic_check.py --port COM6                         # J1, Ctrl+C 로 끝
+    python mic_check.py --port COM6 --seconds 90 --name diff_j1
+    python mic_check.py --wav data/rim/diff_j1.wav          # 녹음 다시 분석 (보드 없이)
+권장 순서: 조용히 10초 -> 마이크 앞에서 말하기 / 박수 -> 휴대폰으로 part1.wav (시연 때와 같은 거리) -> 조용히 5초
+"""
+
+import os
+import csv
+import sys
+import time
+import argparse
+
+import numpy as np
+
+import live_demo as L                    # 시리얼 수신(Reader), 수신율 확인, 원본 기록(Recorder)을 그대로 쓴다
+import runtime as R
+import paths
+
+HOP_S = 0.5
+CLIP = 0.999                             # int16 / 32768 이 이 값 이상이면 최대값에 닿은 것
+HUM_HZ = (60.0, 120.0, 180.0)
+BAND = (200.0, 8000.0)
+TARGET_DB = -55.0                        # 소리를 틀었을 때 대역 레벨 목표
+OLD_HUM_DB, OLD_LEVEL = -80.0, "-72 ~ -83"
+
+
+# ---------------------------------------------------------------- 한 창 분석
+def db(v):
+    return 20.0 * np.log10(max(float(v), 1e-12))
+
+
+def analyse(w, fs, ch):
+    """w: (채널, 샘플) 1초 창. 고른 채널의 레벨 / 대역 레벨 / 험, 모든 채널의 RMS."""
+    w = np.asarray(w, dtype=np.float64)
+    ac = w - w.mean(axis=1, keepdims=True)
+    rms_all = [db(np.sqrt(np.mean(c ** 2))) for c in ac]
+    x = ac[ch]
+    n = len(x)
+    win = np.hanning(n)
+    X = np.fft.rfft(x * win)
+    f = np.fft.rfftfreq(n, 1.0 / fs)
+    p = (np.abs(X) ** 2) * 2.0 / (n * np.sum(win ** 2))      # 한쪽 스펙트럼, 합 = 평균제곱 (Parseval)
+    b = (f >= BAND[0]) & (f <= BAND[1])
+    hum = {h: db(np.sqrt(np.sum(p[(f > h - 2.5) & (f < h + 2.5)]))) for h in HUM_HZ}
+    return {"rms": rms_all[ch], "rms_all": rms_all, "peak": db(np.max(np.abs(w[ch]))),
+            "clip": int(np.sum(np.abs(w[ch]) >= CLIP)), "band": db(np.sqrt(np.sum(p[b]))),
+            "hum": hum, "dc": float(w[ch].mean())}
+
+
+def prob(z):
+    return None if z is None else float(1.0 / (1.0 + np.exp(-z)))
+
+
+# ---------------------------------------------------------------- 출력
+def header(nch, ch):
+    others = " ".join(f"ch{i}" for i in range(nch) if i != ch)
+    return (f"{'t(초)':>6s} {'RMS':>6s} {'피크':>6s} {'대역':>6s} {'험120':>6s} | 다른 채널 RMS ({others}) | "
+            f"{'소변':>5s} {'방귀':>5s} 게이트")
+
+
+def line(t, a, d, ch, names):
+    others = " ".join(f"{v:6.1f}" for i, v in enumerate(a["rms_all"]) if i != ch)
+    ps = []
+    for n in names:
+        p = prob(d.logits.get(n)) if d is not None and d.logits else None
+        mark = "*" if (d is not None and d.hits.get(n)) else " "
+        ps.append(f"{'--':>5s}{mark}" if p is None else f"{p:5.2f}{mark}")
+    gate = "--" if d is None else (f"켜짐({L.ko(d.opened_by)})" if d.on else "꺼짐")
+    clip = "  잘림!" if a["clip"] else ""
+    return (f"{t:6.1f} {a['rms']:6.1f} {a['peak']:6.1f} {a['band']:6.1f} {a['hum'][120.0]:6.1f} | {others} | "
+            f"{' '.join(ps)} {gate}{clip}")
+
+
+def summary(rows, ch, names, fs, src):
+    if not rows:
+        print("분석한 창이 없습니다.")
+        return
+    band = np.array([r["a"]["band"] for r in rows])
+    hum = np.array([r["a"]["hum"][120.0] for r in rows])
+    rms_all = np.array([r["a"]["rms_all"] for r in rows])
+    q = band <= np.percentile(band, 20)                      # 가장 조용한 20% 창 = 바닥
+    loud = np.percentile(band, 90)
+    floor, hum_q = float(np.median(band[q])), float(np.median(hum[q]))
+    others_hum = []
+    clip = int(sum(r["a"]["clip"] for r in rows))
+    peak = max(r["a"]["peak"] for r in rows)
+    print("\n" + "=" * 92)
+    print(f"요약  ({src}, {len(rows)}창 = {len(rows) * HOP_S:.0f}초, {fs:,.0f}Hz, 판정 채널 ch{ch} = J{ch + 1})")
+    print("=" * 92)
+    ok_hum = hum_q <= floor - 6.0
+    print(f"  험    조용할 때 120 Hz {hum_q:6.1f} dBFS, 대역 잡음 바닥 {floor:6.1f} dBFS  -> "
+          + ("통과 (험이 바닥 아래)" if ok_hum else f"남아 있음 (바닥보다 {hum_q - floor:+.1f} dB)")
+          + f"   [이전 배선: 약 {OLD_HUM_DB:.0f} dBFS]")
+    for h in (60.0, 180.0):
+        print(f"        {h:.0f} Hz {float(np.median([r['a']['hum'][h] for r, m in zip(rows, q) if m])):6.1f} dBFS")
+    ok_lvl = loud >= TARGET_DB
+    print(f"  레벨  소리가 날 때(상위 10%) 대역 {loud:6.1f} dBFS, 바닥 대비 {loud - floor:+.1f} dB  -> "
+          + ("통과" if ok_lvl else f"부족 (목표 {TARGET_DB:.0f} 까지 {TARGET_DB - loud:.1f} dB)")
+          + f"   [이전 배선: {OLD_LEVEL} dBFS]")
+    print(f"  잘림  최대 피크 {peak:6.1f} dBFS, 최대값에 닿은 샘플 {clip}개  -> " + ("통과" if clip == 0 else "잘림 있음 (이득을 낮출 것)"))
+    print(f"  직류  ch{ch} 평균 {np.median([r['a']['dc'] for r in rows]):+.4f} (최대값 1 기준)")
+    # 소리에 가장 크게 반응한 채널 (J1 이 정말 ch0 인지 확인용)
+    swing = np.percentile(rms_all, 90, axis=0) - np.percentile(rms_all, 20, axis=0)
+    best = int(np.argmax(swing))
+    print("  채널별 변화 (상위10% - 하위20%, dB): " + "  ".join(f"ch{i} {s:+.1f}" for i, s in enumerate(swing)))
+    if best != ch and swing[best] > swing[ch] + 6:
+        print(f"  [주의] 소리에 가장 크게 반응한 채널은 ch{best} 입니다. 마이크가 J1(ch{ch}) 이 아니라 ch{best} 에 연결된 것일 수 있습니다"
+              f" (--jack {best + 1}).")
+    # 탐지
+    for n in names:
+        hits = sum(1 for r in rows if r["d"] is not None and r["d"].hits.get(n))
+        print(f"  탐지  [{L.ko(n)}] 임계를 넘은 창 {hits}개")
+    sessions, cur = [], None
+    for r in rows:
+        d = r["d"]
+        on = d is not None and d.on
+        if on and cur is None:
+            cur = [r["t"], r["t"], d.opened_by]
+        elif on:
+            cur[1] = r["t"]
+        elif cur is not None:
+            sessions.append(cur)
+            cur = None
+    if cur is not None:
+        sessions.append(cur)
+    print(f"  게이트 켜짐 {len(sessions)}회" + ("" if not sessions else ": " + ", ".join(
+        f"{a:.1f}~{b:.1f}초({L.ko(by)})" for a, b, by in sessions)))
+    print("  (탐지 수치는 이 녹음에 무엇을 틀었는지와 함께 봐야 합니다. 녹음 파일을 보내 주면 시간표와 맞춰 분석합니다.)")
+
+
+def write_csv(path, rows, names, nch):
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(["t", "rms_db", "peak_db", "band_db", "hum60_db", "hum120_db", "hum180_db", "clip"]
+                   + [f"ch{i}_rms_db" for i in range(nch)]
+                   + [f"{n}_prob" for n in names] + [f"{n}_hit" for n in names] + ["gate_on", "opened_by"])
+        for r in rows:
+            a, d = r["a"], r["d"]
+            w.writerow([f"{r['t']:.2f}", f"{a['rms']:.1f}", f"{a['peak']:.1f}", f"{a['band']:.1f}"]
+                       + [f"{a['hum'][h]:.1f}" for h in HUM_HZ] + [a["clip"]]
+                       + [f"{v:.1f}" for v in a["rms_all"]]
+                       + ["" if d is None or not d.logits else f"{prob(d.logits.get(n)):.4f}" for n in names]
+                       + [int(bool(d is not None and d.hits.get(n))) for n in names]
+                       + [int(bool(d is not None and d.on)), "" if d is None else (d.opened_by or "")])
+
+
+def free_base(name):
+    rec_dir = os.path.join(paths.DATA, "rim")
+    os.makedirs(rec_dir, exist_ok=True)
+    first = base = os.path.join(rec_dir, name)
+    k = 1
+    while os.path.exists(base + ".wav") or os.path.exists(base + ".csv"):
+        k += 1
+        base = f"{first}_{k}"
+    return base
+
+
+# ---------------------------------------------------------------- 실행
+def run_file(a, engine, ch, names):
+    import soundfile as sf
+    x, fs = sf.read(a.wav, always_2d=True, dtype="float32")
+    fs = float(a.rate or fs)
+    x = x.T                                                  # (채널, 샘플). 이득 보정 없이 원본 그대로
+    if ch >= x.shape[0]:
+        raise SystemExit(f"파일에 채널이 {x.shape[0]}개뿐입니다 (--jack {a.jack} = ch{ch}).")
+    print(f"파일: {a.wav}  ({x.shape[0]}채널, {x.shape[1] / fs:.1f}초, {fs:,.0f}Hz)")
+    print(header(x.shape[0], ch))
+    rows, n = [], int(round(fs))
+    t = 1.0
+    while int(round(t * fs)) <= x.shape[1]:
+        e = int(round(t * fs))
+        w = x[:, e - n:e]
+        an = analyse(w, fs, ch)
+        d = engine.step_audio(w, fs, t)
+        rows.append({"t": t, "a": an, "d": d})
+        if not a.quiet:
+            print(line(t, an, d, ch, names))
+        t += HOP_S
+    summary(rows, ch, names, fs, os.path.basename(a.wav))
+    return rows
+
+
+def run_serial(a, engine, ch, names):
+    nominal = float(R.load_array_config()["fs"])
+    src = L.Reader(a.port, a.baud, np.ones(L.NCH, dtype=np.float32), nominal)
+    rec = base = None
+    if not a.no_record:
+        base = free_base(a.name or time.strftime("mic_check_%Y%m%d_%H%M%S"))
+        rec = L.Recorder(base + ".wav")
+        src.recorder = rec
+    src.start()
+    print(f"보드 {a.port} 에 연결해 수신율을 잽니다 (약 {L.RATE_SETTLE_S + L.RATE_SPAN_S:.1f}초)...")
+    t_wait = time.monotonic()
+    while src.rate[0] == "measuring" and time.monotonic() - t_wait < 12.0:
+        time.sleep(0.1)
+    status, fs, meas = src.rate
+    L.OUT.drain(0.5)
+    if status == "measuring":
+        src.close()
+        raise SystemExit(f"12초 동안 데이터를 받지 못했습니다. 포트({a.port})와 보드를 확인하세요. {src.error or ''}")
+    if fs is None:
+        print(f"[주의] 수신율 {meas:,.0f} 프레임/초가 설정({nominal:,.0f})과 맞지 않습니다. 레벨만 보고 판정 값은 참고만 하세요.")
+        fs = float(meas)
+    print(f"수신 {fs:,.0f}Hz. 판정 채널 ch{ch} (J{ch + 1}).  Ctrl+C 로 끝냅니다."
+          + (f"  기록: {base}.wav" if rec else ""))
+    print(header(L.NCH, ch))
+    rows, n = [], int(round(fs))
+    t0 = time.monotonic()
+    next_t = t0 + HOP_S
+    last_rx = src.rx
+    try:
+        while True:
+            time.sleep(max(0.0, next_t - time.monotonic()))
+            t = next_t - t0
+            next_t += HOP_S
+            if a.seconds and t > a.seconds:
+                break
+            w = src.ring.latest(n)
+            if w is None:
+                continue
+            if src.rx == last_rx:                            # 새 샘플이 안 왔다: 같은 창을 다시 판정하지 않는다
+                engine.step_audio(None, fs, t)
+                print(f"{t:6.1f}  입력 없음 (보드 연결 확인)")
+                continue
+            last_rx = src.rx
+            an = analyse(w, fs, ch)
+            d = engine.step_audio(w, fs, t)
+            rows.append({"t": t, "a": an, "d": d})
+            if not a.quiet:
+                print(line(t, an, d, ch, names), flush=True)
+    except KeyboardInterrupt:
+        print("\n중단 (Ctrl+C)")
+    finally:
+        src.close()
+        L.OUT.drain(1.0)
+        if rec is not None:
+            rec.close()
+    summary(rows, ch, names, fs, f"시리얼 {a.port}")
+    if base is not None:
+        write_csv(base + ".csv", rows, names, L.NCH)
+        if rec.error:
+            print(f"[기록] WAV 저장 오류: {rec.error}")
+        else:
+            print(f"\n기록: {base}.wav (4채널 원본), {base}.csv\n  다시 분석: python mic_check.py --wav \"{base}.wav\"")
+    return rows
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="마이크 하나 시험: 차동 입력 회로의 험 / 레벨 / 잘림 / 탐지 확인")
+    ap.add_argument("--port", default="COM6")
+    ap.add_argument("--baud", type=int, default=2000000)
+    ap.add_argument("--jack", type=int, default=1, choices=(1, 2, 3, 4), help="마이크를 꽂은 입력 (J1 = ch0, 기본 1)")
+    ap.add_argument("--seconds", type=float, default=None, help="이 시간 뒤 끝냄 (기본: Ctrl+C 까지)")
+    ap.add_argument("--name", default=None, help="기록 이름 (data/rim/<이름>.wav, .csv)")
+    ap.add_argument("--no-record", action="store_true", help="기록하지 않음")
+    ap.add_argument("--wav", default=None, help="보드 대신 녹음 파일을 분석")
+    ap.add_argument("--rate", type=float, default=None, help="--wav 의 샘플레이트를 헤더 대신 이 값으로")
+    ap.add_argument("--quiet", action="store_true", help="줄마다 찍지 않고 요약만")
+    a = ap.parse_args(argv)
+
+    ch = a.jack - 1
+    if a.wav is None:
+        try:
+            import serial  # noqa: F401
+        except ImportError as e:
+            print(f"보드 연결에 필요한 pyserial 이 없습니다 ({e}).\n  설치: {L.pip_hint('pyserial')}")
+            return 2
+    # 마이크가 하나뿐이라 '가장 큰 채널'을 쓰면 연결 안 된 입력의 잡음을 고를 수 있다: 판정 채널을 고정한다
+    cfg = R.load_config().replace(classifier_input=f"ch{ch}")
+    engine = R.DecisionEngine(cfg)
+    names = [d.name for d in engine.detectors]
+    engine.warmup()
+    if a.wav is not None:
+        run_file(a, engine, ch, names)
+    else:
+        run_serial(a, engine, ch, names)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
