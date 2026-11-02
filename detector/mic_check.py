@@ -199,7 +199,8 @@ def run_file(a, engine, ch, names):
     return rows
 
 
-def run_serial(a, engine, ch, names):
+def connect(a, ch):
+    """보드에 연결해 수신율을 잰다. 반환 (입력원, 기록기 또는 None, 기록 이름 또는 None, 샘플레이트)."""
     nominal = float(R.load_array_config()["fs"])
     src = L.Reader(a.port, a.baud, np.ones(L.NCH, dtype=np.float32), nominal)
     rec = base = None
@@ -220,8 +221,22 @@ def run_serial(a, engine, ch, names):
     if fs is None:
         print(f"[주의] 수신율 {meas:,.0f} 프레임/초가 설정({nominal:,.0f})과 맞지 않습니다. 레벨만 보고 판정 값은 참고만 하세요.")
         fs = float(meas)
-    print(f"수신 {fs:,.0f}Hz. 판정 채널 ch{ch} (J{ch + 1}).  Ctrl+C 로 끝냅니다."
-          + (f"  기록: {base}.wav" if rec else ""))
+    print(f"수신 {fs:,.0f}Hz. 판정 채널 ch{ch} (J{ch + 1})." + (f"  기록: {base}.wav" if rec else ""))
+    return src, rec, base, fs
+
+
+def finish(rows, names, rec, base):
+    if base is not None:
+        write_csv(base + ".csv", rows, names, L.NCH)
+        if rec is not None and rec.error:
+            print(f"[기록] WAV 저장 오류: {rec.error}")
+        else:
+            print(f"\n기록: {base}.wav (4채널 원본), {base}.csv\n  다시 분석: python mic_check.py --wav \"{base}.wav\"")
+
+
+def run_serial(a, engine, ch, names):
+    src, rec, base, fs = connect(a, ch)
+    print("Ctrl+C 로 끝냅니다.")
     print(header(L.NCH, ch))
     rows, n = [], int(round(fs))
     t0 = time.monotonic()
@@ -255,12 +270,172 @@ def run_serial(a, engine, ch, names):
         if rec is not None:
             rec.close()
     summary(rows, ch, names, fs, f"시리얼 {a.port}")
-    if base is not None:
-        write_csv(base + ".csv", rows, names, L.NCH)
-        if rec.error:
-            print(f"[기록] WAV 저장 오류: {rec.error}")
-        else:
-            print(f"\n기록: {base}.wav (4채널 원본), {base}.csv\n  다시 분석: python mic_check.py --wav \"{base}.wav\"")
+    finish(rows, names, rec, base)
+    return rows
+
+
+# ---------------------------------------------------------------- 그래프 화면 (--gui)
+SPEC_SMOOTH = 0.6        # 스펙트럼 표시의 지수 평균 (1 = 평균 안 함)
+HIST_S = 60.0            # 레벨 / 확률 그래프에 보이는 시간
+
+
+def spectrum_db(x, fs):
+    """1초 창의 한쪽 스펙트럼 (빈마다의 평균제곱, dBFS). 0Hz 는 뺀다 (로그 축)."""
+    x = np.asarray(x, dtype=np.float64)
+    x = x - x.mean()
+    win = np.hanning(len(x))
+    X = np.fft.rfft(x * win)
+    p = (np.abs(X) ** 2) * 2.0 / (len(x) * np.sum(win ** 2))
+    f = np.fft.rfftfreq(len(x), 1.0 / fs)
+    return f[1:], 10.0 * np.log10(p[1:] + 1e-20)
+
+
+def run_gui(a, engine, ch, names):
+    import pyqtgraph as pg
+    from pyqtgraph.Qt import QtCore
+    from collections import deque
+
+    if a.wav is not None:
+        src = L.WavSource(a.wav, gains=None, rate=a.rate, realtime=True)
+        fs, rec, base = float(src.fs), None, None
+        if ch >= src.nch:
+            raise SystemExit(f"파일에 채널이 {src.nch}개뿐입니다 (--jack {a.jack} = ch{ch}).")
+        src.start()
+        where = f"파일 {os.path.basename(a.wav)}"
+    else:
+        src, rec, base, fs = connect(a, ch)
+        where = f"보드 {a.port}"
+    nch = src.nch
+    n = int(round(fs))
+    thr = {d.name: 1.0 / (1.0 + np.exp(-d.thr_logit)) for d in engine.detectors}
+    color = {"urine": (230, 160, 60), "fart": (120, 170, 255)}
+
+    pg.setConfigOptions(antialias=True, background="#111318", foreground="#C9CED6")
+    app = pg.mkQApp("마이크 시험")
+    win = pg.GraphicsLayoutWidget(show=True, title=f"마이크 시험 - J{ch + 1} ({where})")
+    win.resize(1400, 860)
+    # 상태 줄은 두 칸으로 나눈다 (한 줄로 길게 쓰면 창보다 넓어져 오른쪽 그래프가 잘린다)
+    status_l = win.addLabel("", row=0, col=0, size="12pt")
+    status_r = win.addLabel("", row=0, col=1, size="12pt")
+    win.ci.layout.setColumnStretchFactor(0, 1)
+    win.ci.layout.setColumnStretchFactor(1, 1)
+
+    p_wave = win.addPlot(row=1, col=0, title=f"J{ch + 1} 파형 (최근 2초)")
+    p_wave.setDownsampling(auto=True, mode="peak")
+    p_wave.setClipToView(True)
+    p_wave.showGrid(x=True, y=True, alpha=0.2)
+    p_wave.setLabel("bottom", "초")
+    c_wave = p_wave.plot(pen=pg.mkPen((110, 200, 160), width=1))
+
+    p_spec = win.addPlot(row=1, col=1, title="스펙트럼 (1초 창, dBFS) · 점선 = 60 / 120 / 180 Hz")
+    p_spec.setLogMode(x=True, y=False)
+    p_spec.setYRange(-150, -20)
+    p_spec.showGrid(x=True, y=True, alpha=0.2)
+    p_spec.setLabel("bottom", "Hz")
+    for h in HUM_HZ:
+        p_spec.addItem(pg.InfiniteLine(pos=np.log10(h), angle=90,
+                                       pen=pg.mkPen((240, 110, 90), width=1, style=QtCore.Qt.DashLine)))
+    c_spec = p_spec.plot(pen=pg.mkPen((200, 205, 215), width=1))
+
+    p_lvl = win.addPlot(row=2, col=0, title="레벨 추이 (dBFS) · 초록 점선 = 목표 -55, 회색 점선 = 예전 배선의 험 -80")
+    p_lvl.setYRange(-110, 0)
+    p_lvl.showGrid(x=True, y=True, alpha=0.2)
+    p_lvl.setLabel("bottom", "초")
+    p_lvl.addLegend(offset=(10, 10))
+    p_lvl.addItem(pg.InfiniteLine(pos=TARGET_DB, angle=0, pen=pg.mkPen((90, 200, 120), width=1, style=QtCore.Qt.DashLine)))
+    p_lvl.addItem(pg.InfiniteLine(pos=OLD_HUM_DB, angle=0, pen=pg.mkPen((140, 140, 140), width=1, style=QtCore.Qt.DotLine)))
+    c_rms = p_lvl.plot(pen=pg.mkPen((110, 200, 160), width=2), name="RMS")
+    c_band = p_lvl.plot(pen=pg.mkPen((230, 200, 90), width=2), name="200~8000Hz")
+    c_hum = p_lvl.plot(pen=pg.mkPen((240, 110, 90), width=2), name="험 120Hz")
+    c_oth = [p_lvl.plot(pen=pg.mkPen((90, 95, 110), width=1)) for i in range(nch) if i != ch]
+
+    p_prob = win.addPlot(row=2, col=1, title="탐지 확률 · 점선 = 임계값, 회색 칸 = 게이트(마스킹) 켜짐")
+    p_prob.setYRange(-0.02, 1.05)
+    p_prob.showGrid(x=True, y=True, alpha=0.2)
+    p_prob.setLabel("bottom", "초")
+    p_prob.addLegend(offset=(10, 10))
+    c_gate = p_prob.plot(pen=None, fillLevel=0, brush=pg.mkBrush(120, 125, 140, 70), stepMode="center")
+    c_prob = {}
+    for d in engine.detectors:
+        col = color.get(d.name, (200, 200, 200))
+        p_prob.addItem(pg.InfiniteLine(pos=thr[d.name], angle=0, pen=pg.mkPen(col, width=1, style=QtCore.Qt.DashLine)))
+        c_prob[d.name] = p_prob.plot(pen=pg.mkPen(col, width=2), name=L.ko(d.name))
+
+    rows = []
+    hist = deque()                                           # (t, rms, band, hum, [다른 채널], {이름: 확률}, 켜짐)
+    st = {"spec": None, "t0": time.monotonic(), "next": HOP_S, "last_rx": src.rx, "clip": 0, "msg": ""}
+
+    def judge(t):
+        w = src.ring.latest(n)
+        if w is None:
+            st["msg"] = "입력 채우는 중"
+            return
+        if src.rx == st["last_rx"]:
+            engine.step_audio(None, fs, t)
+            st["msg"] = "입력 없음 (보드 연결 / 파일 끝)"
+            return
+        st["last_rx"] = src.rx
+        an = analyse(w, fs, ch)
+        d = engine.step_audio(w, fs, t)
+        rows.append({"t": t, "a": an, "d": d})
+        st["clip"] += an["clip"]
+        probs = {k: (prob(d.logits.get(k)) if d.logits else None) for k in thr}
+        hist.append((t, an["rms"], an["band"], an["hum"][120.0],
+                     [v for i, v in enumerate(an["rms_all"]) if i != ch], probs, bool(d.on)))
+        while hist and hist[0][0] < t - HIST_S:
+            hist.popleft()
+        gate = f"켜짐 ({L.ko(d.opened_by)})" if d.on else "꺼짐"
+        ps = "  ".join(f"{L.ko(k)} {'--' if v is None else f'{v:.2f}'}" for k, v in probs.items())
+        st["msg"] = (f"RMS {an['rms']:.1f}  피크 {an['peak']:.1f}  대역 {an['band']:.1f}  험120 {an['hum'][120.0]:.1f} dBFS")
+        st["msg2"] = f"{ps}  |  게이트 {gate}  |  잘림 {st['clip']}"
+
+    def refresh():
+        t = time.monotonic() - st["t0"]
+        if a.seconds and t > a.seconds:
+            app.quit()
+            return
+        if a.wav is None and src.rate[0] == "measuring":
+            status_l.setText("수신율 재는 중...")
+            return
+        while t >= st["next"]:                               # 0.5초마다 판정 (밀리면 따라잡는다)
+            judge(st["next"])
+            st["next"] += HOP_S
+        w = src.ring.latest(min(2 * n, src.ring.n))
+        if w is not None:
+            y = w[ch]
+            c_wave.setData(np.arange(len(y)) / fs - len(y) / fs, y)
+            f, s = spectrum_db(y[-n:], fs)
+            st["spec"] = s if st["spec"] is None else SPEC_SMOOTH * s + (1 - SPEC_SMOOTH) * st["spec"]
+            c_spec.setData(f, st["spec"])
+        if hist:
+            ht = np.array([h[0] for h in hist])
+            c_rms.setData(ht, [h[1] for h in hist])
+            c_band.setData(ht, [h[2] for h in hist])
+            c_hum.setData(ht, [h[3] for h in hist])
+            for i, c in enumerate(c_oth):
+                c.setData(ht, [h[4][i] for h in hist])
+            for k, c in c_prob.items():
+                c.setData(ht, [np.nan if h[5][k] is None else h[5][k] for h in hist])
+            edges = np.r_[ht, ht[-1] + HOP_S]
+            c_gate.setData(edges, [1.0 if h[6] else 0.0 for h in hist])
+        rate = "" if a.wav is not None else f"  |  수신 {src.rate_latest or fs:,.0f}Hz, 손실 {src.lost}"
+        status_l.setText(f"<b>J{ch + 1}</b>  {st['msg']}")
+        status_r.setText(f"{st.get('msg2', '')}{rate}")
+
+    timer = QtCore.QTimer()
+    timer.timeout.connect(refresh)
+    timer.start(100)
+    print("창을 닫으면 끝나고 요약이 나옵니다.")
+    try:
+        pg.exec()
+    finally:
+        timer.stop()
+        src.close()
+        L.OUT.drain(1.0)
+        if rec is not None:
+            rec.close()
+    summary(rows, ch, names, fs, where)
+    finish(rows, names, rec, base)
     return rows
 
 
@@ -275,6 +450,8 @@ def main(argv=None):
     ap.add_argument("--wav", default=None, help="보드 대신 녹음 파일을 분석")
     ap.add_argument("--rate", type=float, default=None, help="--wav 의 샘플레이트를 헤더 대신 이 값으로")
     ap.add_argument("--quiet", action="store_true", help="줄마다 찍지 않고 요약만")
+    ap.add_argument("--gui", action="store_true",
+                    help="그래프 화면: 파형, 스펙트럼(험), 레벨 추이, 탐지 확률. --wav 와 쓰면 녹음을 실제 속도로 재생하며 보여 준다")
     a = ap.parse_args(argv)
 
     ch = a.jack - 1
@@ -288,8 +465,16 @@ def main(argv=None):
     cfg = R.load_config().replace(classifier_input=f"ch{ch}")
     engine = R.DecisionEngine(cfg)
     names = [d.name for d in engine.detectors]
+    if a.gui:
+        try:
+            import pyqtgraph  # noqa: F401
+        except ImportError as e:
+            print(f"그래프 화면에 필요한 패키지가 없습니다 ({e}).\n  설치: {L.pip_hint('pyqtgraph', 'PyQt5')}")
+            return 2
     engine.warmup()
-    if a.wav is not None:
+    if a.gui:
+        run_gui(a, engine, ch, names)
+    elif a.wav is not None:
         run_file(a, engine, ch, names)
     else:
         run_serial(a, engine, ch, names)
