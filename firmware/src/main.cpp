@@ -1036,7 +1036,7 @@ static void fillReplayOutput() {
 #ifdef SOUND_DETECT
 static volatile bool soundLocalMode = false;
 static void soundPublishFrame(const int16_t channels[4], uint32_t frameIndex);
-static int16_t soundAudioStep(int16_t original, uint32_t sourceFrame);
+static int16_t soundAudioStep(int16_t original, uint32_t sourceFrame, int16_t channels[4]);
 static bool soundPrepare(uint32_t rate);
 static void soundOnStop();
 static bool soundCommand(const char *line);

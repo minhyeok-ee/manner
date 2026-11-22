@@ -1,0 +1,41 @@
+{
+  "source_mp3_sha256": "865402c1506c66d90548f2d65f56973b58fb198860e63da6f0a28a773bf0151e",
+  "tested_3column_bank_crc32": "6c539a07",
+  "quarter_rate_decoded_s16le_crc32": "4343f8d5",
+  "dac_interpolated_s16le_crc32": "9b5b491a",
+  "sample_rate_hz": 52083,
+  "duration_s": 20.0,
+  "quarter_rate_samples": 260415,
+  "encoded_bytes": 130208,
+  "side_table_bytes": 2060,
+  "whole_track": {
+    "correlation": 0.9993296339526014,
+    "snr_db": 28.727150846785996,
+    "level_change_db": -0.010368125811504914,
+    "reference_peak": 4096,
+    "decoded_peak": 4096
+  },
+  "bird_intervals": {
+    "3.10-3.92 s": {
+      "correlation": 0.9992306492013656,
+      "snr_db": 28.129028884179533,
+      "level_change_db": -0.010970539986094803,
+      "reference_peak": 4096,
+      "decoded_peak": 4096
+    },
+    "10.05-10.75 s": {
+      "correlation": 0.9993306904781777,
+      "snr_db": 28.733711186026213,
+      "level_change_db": -0.0043763271052254,
+      "reference_peak": 3626,
+      "decoded_peak": 3636
+    },
+    "16.30-17.20 s": {
+      "correlation": 0.999330668903808,
+      "snr_db": 28.733958576404962,
+      "level_change_db": -0.010081630461124435,
+      "reference_peak": 4096,
+      "decoded_peak": 4096
+    }
+  }
+}

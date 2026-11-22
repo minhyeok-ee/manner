@@ -1,0 +1,11 @@
+마스킹 시연과 대조 시험에 쓴 음원
+
+02_urine_B.mp3
+학습 자료에도 포함된 녹음에서 발췌한 16초 음원. 팀이 시연용으로 MP3 인코딩했다.
+"Male, urinate, piss into toilet bowl, 2x.wav" by SpliceSound -- https://freesound.org/people/SpliceSound/sounds/338111/ -- CC0 (http://creativecommons.org/publicdomain/zero/1.0/)
+
+B_garden_rain_birds_plus3dB.mp3
+프로젝트에서 선택한 빗소리와 새소리 마스킹 음원이다. 이 파일에 수동 시험의 --mask-gain-db 3을 적용한 결과가 독립형 펌웨어 음원의 기준이다.
+
+05_water_steps_speech_50s.mp3
+팀 내부 대조 시험용(원본 시험 키트에 명시된 조건: 재배포 금지). 기존 시험 키트의 05_수돗물.wav, 07_걷는소리.wav, 08_말소리.wav를 각각 12초 사용했다. 처음은 2초 무음이며, 각 음원 뒤에는 4초 무음이 있다.

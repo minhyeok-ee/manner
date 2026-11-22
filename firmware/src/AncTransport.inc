@@ -184,7 +184,7 @@ static void ancFill(unsigned halfIndex) {
 #endif
         int16_t drive = anc.process(channels);
 #ifdef SOUND_DETECT
-        drive = soundAudioStep(drive, ancFrame + i);
+        drive = soundAudioStep(drive, ancFrame + i, channels);
 #endif
         pendingDac[2*i] = pendingDac[2*i + 1] = drive;
         if (out) memcpy(out->pcm[i], channels, sizeof(channels));

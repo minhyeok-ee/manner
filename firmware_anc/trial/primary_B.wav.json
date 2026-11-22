@@ -1,0 +1,98 @@
+{
+  "mode": "primary",
+  "sample_rate_hz": 52083,
+  "digital_delay_frames": 96,
+  "ref_channel": 4,
+  "error_channel": 2,
+  "feedback_channel": 1,
+  "dropped_frames": 0,
+  "frames": 677079,
+  "first_sequence_u16": 43392,
+  "last_sequence_u16": 29737,
+  "byte_offset_in_capture": 0,
+  "preceding_discontinuity": {
+    "unparsed_bytes": 0,
+    "sequence_gap_mod_65536": null
+  },
+  "selection": {
+    "source_capture": "C:\\Users\\sinda\\OneDrive\\문서\\ChatGPT\\켑스톤\\output\\UrineANC\\B_sync_check_20261119_182245_821134\\raw\\primary_0001.wav",
+    "source_sidecar_sha256": "475d82546b66c4c94bd9cbc5a53a57d92b4154b0531561a1f12bdc145d89d666",
+    "source_capture_frames": 1493674,
+    "first_frame": 220773,
+    "end_frame_exclusive": 897852,
+    "reference_audio": "C:\\Users\\sinda\\OneDrive\\문서\\ChatGPT\\켑스톤\\output\\PhoneDemo\\02_urine_B.mp3",
+    "reference_audio_sha256": "616f9475900f91d630d04c21d637a3b97a5b27b104c971bd7cd8ff6275a0ff65",
+    "requested_reference_interval_s": [
+      1.5,
+      14.5
+    ],
+    "selected_reference_interval_s": [
+      1.5,
+      14.5
+    ],
+    "alignment": {
+      "method": "waveform",
+      "offset_s": 2.738874999999993,
+      "clock_scale": 1.0000000000000002,
+      "clock_drift_ppm": 2.220446049250313e-10,
+      "fit_max_residual_ms": 6.8833827526759706e-12,
+      "snippet_correlations": [
+        0.4926880321218351,
+        0.4247014364860947,
+        0.4251883314198289,
+        0.3992075521919812,
+        0.34602059198377655
+      ],
+      "timing_uncertainty_s": 0.02,
+      "independent_waveform_validation": [
+        {
+          "source_start_s": 2.5,
+          "correlation": -0.46487622414619467,
+          "offset_from_prediction_ms": 7.275957614183426e-12
+        },
+        {
+          "source_start_s": 5.5,
+          "correlation": -0.4264660871263328,
+          "offset_from_prediction_ms": 7.275957614183426e-12
+        },
+        {
+          "source_start_s": 8.5,
+          "correlation": -0.42311203456022667,
+          "offset_from_prediction_ms": 5.4569682106375694e-12
+        },
+        {
+          "source_start_s": 11.5,
+          "correlation": -0.3866793363675088,
+          "offset_from_prediction_ms": 5.4569682106375694e-12
+        }
+      ],
+      "error_channel_check": {
+        "channel": 2,
+        "snippets": [
+          {
+            "source_start_s": 2.5,
+            "correlation": 0.32484298208535783,
+            "offset_from_prediction_ms": 1.125000000007276
+          },
+          {
+            "source_start_s": 5.5,
+            "correlation": 0.31969945268897004,
+            "offset_from_prediction_ms": -1.874999999992724
+          },
+          {
+            "source_start_s": 8.5,
+            "correlation": 0.3204984018691193,
+            "offset_from_prediction_ms": 1.125000000005457
+          },
+          {
+            "source_start_s": 11.5,
+            "correlation": 0.32291508457393037,
+            "offset_from_prediction_ms": 1.125000000005457
+          }
+        ],
+        "supported_snippets": 4,
+        "median_relative_match_delay_ms": 1.125000000005457
+      }
+    }
+  }
+}

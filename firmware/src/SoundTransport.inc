@@ -4,6 +4,8 @@
 #include "PredictiveMeter.h"
 #include "KnownSourcePlayer.h"
 #include "KnownSourceCapture.h"
+#include "GardenPlayer.h"
+#include <new>
 static constexpr unsigned soundInputBlocks = 1024; // More than half a second of 4-channel capture.
 struct SoundInputBlock {
     uint32_t firstFrame;
@@ -18,9 +20,17 @@ static float soundMaskGainDb = 3.0f;
 static volatile bool soundHybridMode = false;
 static bool soundUrineOnly = false;
 static PredictiveMeter soundPredictiveMeter;
-static KnownSourcePlayer soundKnownPlayer;
+// Construct the legacy host-controlled ANC player once in zero-initialized
+// storage. Its scratch arrays need RAM but need no copy in flash.
+alignas(KnownSourcePlayer) static uint8_t soundKnownStorage[sizeof(KnownSourcePlayer)];
+static KnownSourcePlayer *soundKnownPlayer = nullptr;
+static GardenPlayer soundGarden;
+static volatile bool soundGardenMode = false;
+static bool soundGardenWaitClean = false;
 static KnownSourceFrame *soundKnownFrames = nullptr;
 static volatile bool soundKnownMode = false;
+static volatile bool soundAuditionRaw = false;
+static uint32_t soundAuditionFrame = 0;
 static bool soundKnownLoaded = false, soundKnownQuiet = false, soundKnownReceiving = false;
 static bool soundKnownAdaptive = false, soundKnownUnpacked = false;
 static unsigned soundKnownRef = 0, soundKnownError = 1, soundKnownCount = 0;
@@ -50,12 +60,29 @@ static uint16_t soundTextLengths[soundTextSlots];
 static uint32_t soundTextWrite = 0, soundTextRead = 0, soundTextDrops = 0;
 static unsigned soundTextOffset = 0;
 
-static int16_t soundAudioStep(int16_t original, uint32_t sourceFrame) {
+static int16_t soundAudioStep(int16_t original, uint32_t sourceFrame, int16_t channels[4]) {
+    if (soundGardenMode) return soundGarden.sample(sourceFrame + ancDelay, ancRate);
+    if (soundAuditionRaw && anc.mode == AncOutput::Primary) {
+        int16_t out = 0;
+        if (soundAuditionFrame < soundKnownCount * 4U) {
+            const unsigned i = soundAuditionFrame / 4U;
+            const int fraction = int(soundAuditionFrame % 4U);
+            const int a = soundKnownFrames[i].drive;
+            const int b = i + 1 < soundKnownCount ? soundKnownFrames[i + 1].drive : 0;
+            out = int16_t(((4 - fraction) * a + fraction * b) / 4);
+            ++soundAuditionFrame;
+        }
+        // Same raw channel mapping as the C 4 2 probe. Record the actual command,
+        // including the silent tail, while preserving the J2/J3 microphones.
+        channels[0] = channels[3];
+        channels[3] = out;
+        return out;
+    }
     if (soundKnownMode) {
-        const int16_t out = soundKnownPlayer.sample(sourceFrame);
-        soundPredictiveMeter.emitted(out, soundKnownPlayer.gate(), sourceFrame);
+        const int16_t out = soundKnownPlayer->sample(sourceFrame);
+        soundPredictiveMeter.emitted(out, soundKnownPlayer->gate(), sourceFrame);
         soundKnownCapture.record(sourceFrame, soundKnownMicRef, soundKnownMicError, out,
-                                 soundKnownPlayer.gate(), soundKnownPlayer.sourceIndex());
+                                 soundKnownPlayer->gate(), soundKnownPlayer->sourceIndex());
         return out;
     }
     static unsigned blockPeak = 0;
@@ -74,7 +101,7 @@ static void soundPublishFrame(const int16_t channels[4], uint32_t frameIndex) {
     static SoundInputBlock *block = nullptr;
     if (soundKnownMode) {
         soundKnownMicRef = channels[soundKnownRef]; soundKnownMicError = channels[soundKnownError];
-        soundKnownPlayer.push(channels[soundKnownRef], channels[soundKnownError], frameIndex);
+        soundKnownPlayer->push(channels[soundKnownRef], channels[soundKnownError], frameIndex);
         soundPredictiveMeter.observe(channels, frameIndex);
         return;
     }
@@ -123,7 +150,8 @@ static void soundSendText() {
     }
 }
 static bool soundOutputEnabled() {
-    if (soundKnownMode) return ancReady && !ancFault && soundKnownPlayer.driving();
+    if (soundGardenMode) return ancReady && !ancFault && soundGarden.playing();
+    if (soundKnownMode) return ancReady && !ancFault && soundKnownPlayer->driving();
     return ancReady && !ancFault && (anc.outputEnabled() || soundMasker.audible());
 }
 static double soundAncGainDb(bool target = false) {
@@ -134,7 +162,8 @@ static double soundAncGainDb(bool target = false) {
 // ramp. For example ACT mask appears before its first audible DAC sample.
 static unsigned soundAction() {
     if (!ancReady || ancFault) return 0;
-    if (soundKnownMode) return soundKnownPlayer.gate() && !soundKnownQuiet ? 1 : 0;
+    if (soundGardenMode) return soundGarden.playing() ? 5 : 0;
+    if (soundKnownMode) return soundKnownPlayer->gate() && !soundKnownQuiet ? 1 : 0;
     if (anc.usesOscillator() && !anc.oscillatorReady() && anc.mode == AncOutput::Run) return 0;
     if (soundMasker.toneRequested()) return 4;
     if (soundMasker.requested()) return 2;
@@ -144,6 +173,7 @@ static unsigned soundAction() {
 }
 static const char *soundActionName() {
     const unsigned action = soundAction();
+    if (action == 5) return "garden";
     return action == 4 ? "tone" : (action == 2 ? "mask" : (action == 1 ? "anc" : (action == 3 ? "monitor" : "none")));
 }
 static void soundReportAction() {
@@ -161,6 +191,7 @@ static void soundReportAction() {
     soundQueueText(text);
 }
 static const char *soundModeName() {
+    if (soundGardenMode) return "urine_garden";
     if (soundKnownMode) return "known_B";
     if (anc.mode == AncOutput::Idle) return "idle";
     if (anc.mode == AncOutput::Probe) return "probe";
@@ -172,15 +203,22 @@ static void soundAppendController(char *text, unsigned capacity) {
     unsigned used = strlen(text);
     if (used && text[used - 1] == '\n') --used;
     if (used >= capacity) return;
+    if (soundGardenMode) {
+        snprintf(text + used, capacity - used,
+            " controller=garden garden_count=%u garden_frames=%u garden_peak=%u garden_listening=%u garden_asset_db=3\n",
+            soundGarden.triggers(), soundGarden.frames(), soundGarden.peak(), unsigned(!soundGardenWaitClean));
+        return;
+    }
     if (soundKnownMode) {
         snprintf(text + used, capacity - used,
-            " controller=preview known_ref=%u known_error=%u known_frames=%u known_quiet=%u known_lock=%u known_index=%.3f known_conf=%.4f known_ppm=%.3f known_peak=%u known_peak_max=%u known_driven=%lu known_adaptive=%u known_fit=%u known_gate=%u known_stage=%u known_n=%u known_quality=%.3f\n",
+            " controller=preview known_ref=%u known_error=%u known_frames=%u known_quiet=%u known_lock=%u known_index=%.3f known_conf=%.4f known_ppm=%.3f known_peak=%u known_peak_max=%u known_driven=%lu known_adaptive=%u known_fit=%u known_gate=%u known_stage=%u known_n=%u known_quality=%.3f known_band_spill=%u known_output_percent=%u known_ab=%u\n",
             soundKnownRef + 1, soundKnownError + 1, soundKnownCount, unsigned(soundKnownQuiet),
-            unsigned(soundKnownPlayer.locked()), double(soundKnownPlayer.sourceIndex()),
-            double(soundKnownPlayer.confidence()), double(soundKnownPlayer.ratePpm()),
-            soundKnownPlayer.peak(), soundKnownPlayer.peakMax(), (unsigned long)soundKnownPlayer.drivenFrames(),
-            unsigned(soundKnownAdaptive), unsigned(soundKnownPlayer.fitReady()), unsigned(soundKnownPlayer.gate()),
-            soundKnownPlayer.fitStage(), soundKnownPlayer.fitSamples(), double(soundKnownPlayer.fitQualityDb()));
+            unsigned(soundKnownPlayer->locked()), double(soundKnownPlayer->sourceIndex()),
+            double(soundKnownPlayer->confidence()), double(soundKnownPlayer->ratePpm()),
+            soundKnownPlayer->peak(), soundKnownPlayer->peakMax(), (unsigned long)soundKnownPlayer->drivenFrames(),
+            unsigned(soundKnownAdaptive), unsigned(soundKnownPlayer->fitReady()), unsigned(soundKnownPlayer->gate()),
+            soundKnownPlayer->fitStage(), soundKnownPlayer->fitSamples(), double(soundKnownPlayer->fitQualityDb()),
+            unsigned(soundKnownPlayer->bandSpill()), soundKnownPlayer->outputPercent(), soundKnownPlayer->abPass());
         return;
     }
     const char *name = !anc.configured ? "none" : (anc.usesOscillator() ? "osc" : "fir");
@@ -251,6 +289,10 @@ static void soundOnStop() {
     // DAC continue running throughout allocation, CRC checking and model setup.
     NVIC_DisableIRQ(DMA1_Stream1_IRQn);
     soundKnownMode = false;
+    soundGardenMode = false;
+    soundGarden.stop();
+    soundGardenWaitClean = false;
+    soundAuditionRaw = false;
     NVIC_EnableIRQ(DMA1_Stream1_IRQn);
     soundKnownReceiving = soundKnownLoaded = soundKnownDownloading = false;
     if (soundKnownFrames) { SDRAM.free(soundKnownFrames); soundKnownFrames = nullptr; }
@@ -271,7 +313,8 @@ static void soundOnStop() {
     soundLast = {};
     soundHaveExpectedFrame = false;
 }
-static void soundStartLocal(bool monitor, unsigned reference = 0, bool hybrid = false, bool urineOnly = false) {
+static void soundStartLocal(bool monitor, unsigned reference = 0, bool hybrid = false, bool urineOnly = false,
+                            bool garden = false) {
     soundPredictiveMeter.disable();
     soundCaptureEnabled = false;
     sounddetect::reset(); // Foreground only, with audio IRQ still running.
@@ -281,6 +324,9 @@ static void soundStartLocal(bool monitor, unsigned reference = 0, bool hybrid = 
     soundClearText();
     NVIC_DisableIRQ(DMA1_Stream1_IRQn);
     ancResetQueue();
+    soundGarden.stop();
+    soundGardenWaitClean = false;
+    soundGardenMode = garden;
     soundMasker.stop(ancFrame + ancDelay);
     if (monitor) anc.setMonitor(reference);
     else anc.changeMode(AncOutput::Run);
@@ -395,13 +441,55 @@ static bool soundCommitKnown() {
         if (drive < -4096 || drive > 4096) return false;
         if (drive) nonzero = true;
     }
-    return nonzero && soundKnownPlayer.prepare(soundKnownFrames, soundKnownCount, ancRate, soundKnownQuiet, soundKnownAdaptive);
+    return nonzero && soundKnownPlayer->prepare(soundKnownFrames, soundKnownCount, ancRate, soundKnownQuiet, soundKnownAdaptive);
 }
 
 static bool soundCommand(const char *line) {
     // Preserve clean A55A calibration/raw streams. X first returns to ASCII.
     const bool asciiMode = soundLocalMode || anc.mode == AncOutput::Idle;
-    if (!strncmp(line, "KB ", 3) || !strncmp(line, "KB4 ", 4) || !strcmp(line, "KJ") || !strcmp(line, "KN")) {
+    if (!strcmp(line, "GA")) {
+        if (!asciiMode) return true;
+        if (!soundInitialized || !ancReady || ancFault || ancRate != 52083) {
+            soundQueueText("ERR AUDIO\n");
+            return true;
+        }
+        sounddetect::setPlaybackProfile(true);
+        soundStartLocal(false, 0, false, false, true);
+        soundQueueText("OK GA\n");
+        soundStatus();
+        return true;
+    }
+    if (!strcmp(line, "KP?")) {
+        if (asciiMode) soundQueueText("OK KP1\n");
+        return true;
+    }
+    if (!strcmp(line, "KP")) {
+        if (!asciiMode) return true;
+        if (soundLocalMode || anc.mode != AncOutput::Idle) { soundQueueText("ERR IDLE\n"); return true; }
+        if (!soundInitialized || !ancReady || ancFault || ancRate != 52083) {
+            soundQueueText("ERR AUDIO\n"); return true;
+        }
+        if (!soundKnownLoaded || soundKnownAdaptive || soundKnownQuiet ||
+                soundKnownRef != 3 || soundKnownError != 1) {
+            soundQueueText("ERR KP_PROFILE\n"); return true;
+        }
+        soundClearText();
+        NVIC_DisableIRQ(DMA1_Stream1_IRQn);
+        ancResetQueue();
+        anc.changeMode(AncOutput::Primary);
+        soundAuditionFrame = 0;
+        soundAuditionRaw = true;
+        NVIC_EnableIRQ(DMA1_Stream1_IRQn);
+        char ack[64];
+        snprintf(ack, sizeof(ack), "OK KP frames=%u crc=%08lx\n", soundKnownCount,
+                 (unsigned long)soundKnownExpectedCrc);
+        Serial.print(ack); // First binary packet follows this complete line, as with P.
+        return true;
+    }
+    const unsigned abPass = !strcmp(line, "KNLA") ? 1U : (!strcmp(line, "KNLB") ? 2U : 0U);
+    const bool halfOutput = abPass || !strcmp(line, "KNL50");
+    const bool bandSpill = halfOutput || !strcmp(line, "KNL");
+    if (!strncmp(line, "KB ", 3) || !strncmp(line, "KB4 ", 4) || !strcmp(line, "KJ") || !strcmp(line, "KN") || bandSpill) {
         if (!asciiMode) return true;
         if (soundLocalMode || anc.mode != AncOutput::Idle) { soundQueueText("ERR IDLE\n"); return true; }
         if (!soundInitialized || !ancReady || ancFault) { soundQueueText("ERR AUDIO\n"); return true; }
@@ -413,15 +501,22 @@ static bool soundCommand(const char *line) {
             soundKnownLoaded = soundCommitKnown();
             soundQueueText(soundKnownLoaded ? "OK KJ\n" : "ERR KJ\n");
         } else {
+            const bool bandAsset = soundKnownExpectedCrc == j4cal::crc;
+            if (bandSpill != bandAsset || (bandSpill &&
+                    (!soundKnownAdaptive || soundKnownCount != j4cal::frameCount ||
+                     soundKnownRef != 3 || soundKnownError != 1 || ancRate != 52083 || ancDelay != 96 ||
+                     (abPass && soundKnownQuiet)))) {
+                soundQueueText("ERR KN_PROFILE\n"); return true;
+            }
             if (!soundKnownLoaded || !soundPredictiveMeter.configure(ancRate, ancDelay, soundKnownRef, soundKnownError, 150.f, 3000.f)) {
                 soundQueueText("ERR KN\n"); return true;
             }
-            soundKnownPlayer.reset();
+            soundKnownPlayer->reset(bandSpill, halfOutput, abPass);
             soundPredictiveMeter.start();
             soundKnownCapture.start(ancQueue, size_t(ancQueueBlocks) * sizeof(AncWireBlock), ancRate);
             const size_t start = (soundKnownCapture.reservedBytes() + 7U) & ~size_t(7U);
             const size_t total = size_t(ancQueueBlocks) * sizeof(AncWireBlock);
-            if (start > total || !soundKnownPlayer.setupAdaptive(reinterpret_cast<uint8_t *>(ancQueue) + start, total - start)) {
+            if (start > total || !soundKnownPlayer->setupAdaptive(reinterpret_cast<uint8_t *>(ancQueue) + start, total - start)) {
                 soundPredictiveMeter.disable(); soundQueueText("ERR KN_RAM\n"); return true;
             }
             soundClearText();
@@ -434,7 +529,9 @@ static bool soundCommand(const char *line) {
             soundKnownMode = true;
             NVIC_EnableIRQ(DMA1_Stream1_IRQn);
             soundLastStatusMs = millis();
-            soundQueueText("OK KN\n"); soundStatus();
+            char ack[16];
+            snprintf(ack, sizeof(ack), "OK %s\n", line);
+            soundQueueText(ack); soundStatus();
         }
         return true;
     }
@@ -605,6 +702,10 @@ static bool soundCommand(const char *line) {
     }
     if (line[0] == 'G' || line[0] == 'V') {
         if (!asciiMode) return true;
+        if (soundGardenMode && line[0] == 'V') {
+            soundQueueText("ERR GARDEN_LEVEL_FIXED\n");
+            return true;
+        }
         char *end = nullptr;
         const float db = line[1] == ' ' ? strtof(line + 2, &end) : NAN;
         if (!end || end == line + 2 || *end || !isfinite(db) || db < -18.0f || db > 6.0f) {
@@ -630,6 +731,7 @@ static bool soundCommand(const char *line) {
 }
 
 static bool soundPrepare(uint32_t rate) {
+    soundKnownPlayer = new (soundKnownStorage) KnownSourcePlayer;
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
     soundMaxIrqCycles = 0;
@@ -648,7 +750,9 @@ static void startSoundDetect() {
     if (!ancReady || ancFault || !soundInitialized) return;
     soundZoneCenter = true;
     sounddetect::setZoneTarget(true);
-    soundStartLocal(false, 0, true); // Fart masking works even without an ANC profile.
+    if (ancRate != 52083) return; // The embedded asset uses this DAC sample rate.
+    sounddetect::setPlaybackProfile(true);
+    soundStartLocal(false, 0, false, false, true);
     soundStatus();
 }
 
@@ -656,13 +760,26 @@ static void serviceSoundDetect() {
     // KT has exclusive wire ownership until its final text terminator. Even a
     // newly reported hardware fault must not inject ASCII into PCM bytes.
     if (soundKnownDownloading) return;
-    if (soundKnownMode && ancReady && !ancFault) soundKnownPlayer.update(ancFrame);
+    if (soundKnownMode && ancReady && !ancFault) soundKnownPlayer->update(ancFrame);
     if (soundLocalMode && soundInitialized && ancReady && !ancFault) {
         // Bound foreground work between USB command checks. Inference itself
         // may take longer; the SDRAM queue absorbs it and the ISR keeps playing.
         for (unsigned n = 0; n < 32 && soundRead != soundWrite; ++n) {
             __DMB();
             const SoundInputBlock &block = soundInput[soundRead % soundInputBlocks];
+            if (soundGardenMode && soundGardenWaitClean) {
+                if (!soundGarden.cleanBlock(block.firstFrame)) {
+                    __DMB();
+                    ++soundRead;
+                    continue;
+                }
+                // Throw away all pre-trigger windows and all microphone data
+                // captured during garden playback or the 250 ms room tail.
+                sounddetect::reset();
+                soundLast = {};
+                soundHaveExpectedFrame = false;
+                soundGardenWaitClean = false;
+            }
             if (soundHaveExpectedFrame && block.firstFrame != soundExpectedFrame) {
                 // A gap must revoke the previous local gate immediately; push()
                 // also resets the classifier's own history and temporal gates.
@@ -686,8 +803,19 @@ static void serviceSoundDetect() {
                 soundLastInferenceUs = elapsed;
                 if (elapsed > soundMaxInferenceUs) soundMaxInferenceUs = elapsed;
                 soundLast = result;
-                NVIC_DisableIRQ(DMA1_Stream1_IRQn);
                 const bool fresh = (ancFrame - result.endFrame) < ancRate / 2;
+                if (soundGardenMode) {
+                    if (fresh && result.valid && result.urine) {
+                        NVIC_DisableIRQ(DMA1_Stream1_IRQn);
+                        soundGarden.start();
+                        soundGardenWaitClean = true;
+                        NVIC_EnableIRQ(DMA1_Stream1_IRQn);
+                    }
+                    soundReportAction();
+                    soundReport(result);
+                    continue;
+                }
+                NVIC_DisableIRQ(DMA1_Stream1_IRQn);
                 if (soundToneGuard && !soundMasker.toneRequested() &&
                     int32_t(result.endFrame - soundMasker.lastStopFrame()) >= int32_t(ancRate + ancRate / 5U))
                     soundToneGuard = false;
@@ -727,7 +855,9 @@ static void serviceSoundDetect() {
     // Visible recognition during standalone tests, even before ANC calibration.
     const bool current = soundLocalMode && ancReady && !ancFault && soundLast.valid &&
                          ancFrame - soundLast.endFrame < ancRate;
-    digitalWrite(LEDG, (current && soundLast.urine) || (!soundLocalMode && soundOutputEnabled()) ? LOW : HIGH);
+    const bool green = soundGardenMode ? soundOutputEnabled() :
+                       (current && soundLast.urine) || (!soundLocalMode && soundOutputEnabled());
+    digitalWrite(LEDG, green ? LOW : HIGH);
     digitalWrite(LEDB, current && !soundUrineOnly && soundLast.fart ? LOW : HIGH);
     digitalWrite(LEDR, ancReady && !ancFault ? HIGH : LOW);
 }

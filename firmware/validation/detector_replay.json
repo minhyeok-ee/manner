@@ -1,0 +1,51 @@
+{
+  "B_1553": {
+    "total_windows": 49,
+    "urine_confirmed_windows": 20,
+    "first_urine_window_end_recording_s": 4.5
+  },
+  "B_1641": {
+    "total_windows": 49,
+    "urine_confirmed_windows": 20,
+    "first_urine_window_end_recording_s": 5.0,
+    "phone_start_recording_s": 1.5297769467880473,
+    "first_urine_window_after_phone_start_s": 3.47
+  },
+  "B_1649": {
+    "total_windows": 49,
+    "urine_confirmed_windows": 16,
+    "first_urine_window_end_recording_s": 4.5,
+    "phone_start_recording_s": 1.5353320476929249,
+    "first_urine_window_after_phone_start_s": 2.965
+  },
+  "B_1704": {
+    "total_windows": 49,
+    "urine_confirmed_windows": 19,
+    "first_urine_window_end_recording_s": 4.5,
+    "phone_start_recording_s": 1.5800561441190004,
+    "first_urine_window_after_phone_start_s": 2.92
+  },
+  "quiet": {
+    "total_windows": 49,
+    "urine_confirmed_windows": 0,
+    "first_urine_window_end_recording_s": null
+  },
+  "garden_only": {
+    "total_windows": 49,
+    "urine_confirmed_windows": 0,
+    "first_urine_window_end_recording_s": null
+  },
+  "negative_controls": {
+    "total_windows": 99,
+    "urine_confirmed_windows": 0,
+    "first_urine_window_end_recording_s": null
+  },
+  "mixed_demo": {
+    "total_windows": 111,
+    "urine_confirmed_windows": 57,
+    "first_urine_window_end_recording_s": 4.5,
+    "urine_B_section_urine_windows": 27,
+    "farts_section_urine_windows": 0,
+    "urine_A_section_urine_windows": 28
+  }
+}

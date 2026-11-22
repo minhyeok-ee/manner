@@ -1,5 +1,6 @@
 #pragma once
 #include "KnownSourceFrame.h"
+#include "J4Feedback.h"
 #include <cmath>
 #include <cstdint>
 
@@ -17,7 +18,9 @@ public:
         frames_ = frames;
         return true;
     }
-    void reset() {
+    void reset(bool bandSpill = false) {
+        bandSpill_ = bandSpill;
+        if (bandSpill_) feedback_.reset();
         states_[0] = states_[1] = State{};
         active_ = 0;
         readySamples_ = 0;
@@ -40,16 +43,18 @@ public:
         const float observed = float(rollingSum_) / float(rollingN_);
         rollingN_ = 0;
         rollingSum_ = 0;
-        float cleaned = observed, index;
+        float cleaned = bandSpill_ ? feedback_.extract(observed) : observed, index;
         if (position(adcFrame, index)) {
             const int i = int(index);
             const float frac = index - i;
             const auto &a = frames_[i];
             const auto &b = frames_[i+1];
-            const float spill = overrideSpill ? spillInterpolated :
-                a.correction + frac * (b.correction - a.correction);
             const float reference = a.reference + frac * (b.reference - a.reference);
-            cleaned -= spill * (float(gainQ15) / 32768.f);
+            if (!bandSpill_) {
+                const float spill = overrideSpill ? spillInterpolated :
+                    a.correction + frac * (b.correction - a.correction);
+                cleaned -= spill * (float(gainQ15) / 32768.f);
+            }
             health_.add(reference, cleaned);
             if (++healthN_ == 384) {
                 // Require actual source after subtraction of predicted speaker pickup.
@@ -137,6 +142,10 @@ public:
         index = project(s, frame);
         return index >= 0 && index < float(count_ - 1);
     }
+    bool bandSpill() const { return bandSpill_; }
+    void recordDrive(int16_t drive, uint32_t frame) {
+        if (bandSpill_) feedback_.record(drive, frame);
+    }
     bool locked(uint32_t frame) const { float index; return position(frame, index); }
     float confidence() const { return states_[active_].quality; }
     float ratePpm() const { return (states_[active_].speed - 1.f) * 1000000.f; }
@@ -153,6 +162,8 @@ private:
             return (xy-sx*sy/n) / std::sqrt(vx*vy);
         }
     };
+    J4Feedback feedback_;
+    bool bandSpill_ = false;
     struct State { bool valid=false; uint32_t stamp=0; float index=0,speed=1,quality=0; };
     struct Peak { float index=0, score=-2; };
     struct Observation { uint32_t stamp; float index; };
