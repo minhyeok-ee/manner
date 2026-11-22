@@ -1,11 +1,12 @@
 # 매너 변기 (Manner Toilet)
 
-변기 림에 배치한 4채널 마이크 어레이로 용변 소리를 선택적으로 탐지하고,
+4채널 마이크 어레이로 용변 소리를 선택적으로 탐지하고,
 소음 대책을 자동으로 켜는 시스템.
 
 - **MCU**: Arduino Portenta H7 (STM32H747XI, 듀얼코어 M7+M4)
 - **ADC**: PCM1840EVM (4채널 TDM, 48 kHz / 32-bit)
-- **마이크**: 변기 림에 정사각 배치 4개
+- **마이크**: 4개, 채널마다 차동 입력 회로(MCP6022, 이득 12배). 시연 배치는 **1 m x 1 m 가벽 부스의 네 모서리**
+  (2026-11-13 부터. 그 전에는 변기 림에 45 cm 정사각). 배치와 '소리가 나야 하는 자리(존)'는 `detector/array_config.json`
 - **출력**: 마스킹 음 (PC 사운드 출력, `detector/masking.py`). 역위상 상쇄가 아니라 덮는 방식
 
 ---
@@ -27,7 +28,10 @@ manner/
     ├── paths.py         경로 단일 정의 ★ 구조 변경 시 여기만 수정
     ├── runtime.py       판정 경로 단일 정의 ★ 평가 / 실시간 / 녹음 분석이 모두 이 코드를 쓴다
     ├── product_gate.json  제품 게이트 설정 (임계값, 투표, 유지 시간)
-    ├── selfcheck.py     판정 경로 자체 점검 (22개 항목, 7초)
+    ├── array_config.json  하드웨어 / 배치 (샘플레이트, 마이크 위치, 존 중심과 크기, 채널 이득, 극성)
+    ├── selfcheck.py     판정 경로 자체 점검 (24개 항목, 8초)
+    ├── array_check.py   4채널 점검 ★ 차동 회로 / TDOA / 탐지를 녹음 한 번으로 (마이크 하나는 mic_check.py)
+    ├── make_playlist.py 시연 환경 보정용 재생 목록 (휴대폰으로 트는 소리 묶음 + 시간표)
     ├── data/            (git 에 없음. 라벨 CSV 와 출처 표기만 예외로 추적)
     │   ├── raw/{fart, not_fart}   원본 녹음 (대체 불가)
     │   ├── raw/{urine_sim, urine_real}   Deusto 모의 배뇨음 / Freesound 실제 소변 녹음
@@ -150,6 +154,17 @@ PCM1840 은 슬레이브라 MCU 클럭을 그대로 따르므로 **오디오 자
 기준이 무너진다. 존 피크를 '마이크 쌍별 상관 최댓값의 합'으로 나눈 비율은 시뮬레이션에서 변기 안 89~100%,
 세면대 / 샤워 0~3% 로 갈렸다 (`python tdoa_zone_sim.py`). 실제 녹음으로 기준을 정하기 전까지는 설정에서 꺼 둔다.
 
+위 수치는 예전 림 배치(45 cm, 존 = 어레이 중심 ±10 cm)의 것이다. 부스 배치(1 m 모서리)에서는 존을
+`array_config.json` 의 `zone` 에서 읽는다. 지금은 **음원이 정중앙에 있다고 보고** 중심 (0, 0) ±15 cm 로 둔다.
+자유음장 합성으로는 존 중심 ratio 1.00, 중심에서 (9, −6) cm 0.99, (45, 30) cm 0.17 로 갈린다 (`selfcheck.py` 의 l1).
+가벽 반사가 있는 실제 부스에서의 기준은 `array_check.py` 로 받은 녹음을 보고 정한다.
+
+### 10. 차동 회로는 채널마다 따로 확인한다 (`array_check.py`)
+채널마다 회로가 따로라서 고장도 채널마다 다르게 난다: 험, 주기적인 펄스 잡음(2026-11-02 J1 에서 초당 약 56회),
+이득 차, 뒤집힌 극성(OUT+ / OUT− 바뀜). 분류기는 극성에 상관없지만 **위치추정과 존 지표는 한 채널만 뒤집혀도 무너진다.**
+`array_check.py` 가 채널 간 상관의 부호로 뒤집힌 채널을 찾고, 배선을 고치는 대신 `array_config.json` 의
+`channel_polarity` 에 −1 을 적어도 된다.
+
 ---
 
 ## 사용법
@@ -191,9 +206,38 @@ python stream_eval.py --wav-dir DIR   # 아무 녹음 폴더나 채점 (휴대�
 python live_demo.py --port COM8       # 실시간 데모 (보드 + pyserial, pyqtgraph, sounddevice 필요)
 python live_demo.py --wav rec.wav --fast --headless --no-mask   # 보드 없이 녹음 파일로 같은 판정 돌리기
 
-python replay_array.py rec.wav --rate 52082   # 4채널 림 녹음 분석: 채널별 레벨, 입력 후보 비교, 존 비율
-python tdoa_zone_sim.py               # 존 판정 시뮬레이션
+python replay_array.py rec.wav --rate 52082   # 4채널 녹음 분석: 채널별 레벨, 입력 후보 비교, 존 비율
+python tdoa_zone_sim.py               # 존 판정 시뮬레이션 (예전 림 배치)
 ```
+
+4채널 점검 (차동 회로 / TDOA / 탐지):
+
+```bash
+python make_playlist.py               # 휴대폰으로 틀 재생 목록 (data/rim/playlist/part1~3.wav + 시간표)
+python array_check.py --port COM6 --name booth_part1   # 받으면서 기록. 재생이 끝나면 Ctrl+C -> 분석
+python array_check.py --wav data/rim/booth_part1.wav   # 기록을 다시 분석 (보드 없이)
+python array_check.py --port COM6 --monitor            # 채널별 신호 크기만 (회로 / 배선을 만지면서 볼 때). 값은 CSV 로 남는다
+python array_check.py --port COM6 --monitor --name touch_test   # 위와 같고 4채널 원본 WAV 도 남긴다
+python array_check.py --port COM6 --monitor --gui      # 네 채널을 그래프로 (판정 없이 회로만): 파형 / 스펙트럼 / 레벨 / 험 + 부스 평면도
+python array_check.py --port COM6 --gui --name booth_part1      # 그래프로 보면서 기록 (탐지 확률 포함). 창을 닫으면 전체 분석
+python array_check.py --wav data/rim/booth_part1.wav --gui      # 기록을 실제 속도로 다시 보기
+python mic_check.py --port COM6 --jack 2 --gui         # 채널 하나를 그래프로 (파형, 스펙트럼, 레벨, 확률)
+```
+
+`--gui` 의 오른쪽 평면도는 채널마다 원(크기 = 그 채널이 자기 바닥보다 얼마나 큰가, 회색 빈 원 = 신호 없음)을 그리고,
+큰 소리가 나면 '가장 큼 / 먼저 도착 / 채널 사이 도착 차이(ms) / 위치'를 보여 준다. 새 회로를 꾸린 뒤에는
+(1) 조용히 두고 네 채널 모두 '신호 없음'이 아닌지, 험 / 펄스가 없는지 (2) 마이크마다 바로 옆에서 손뼉을 쳐서 그 J 가
+'가장 큼 / 먼저 도착'으로 나오는지 (채널 순서와 `array_config.json` 의 위치 확인) (3) 부스 가운데에서 재생 목록을 틀어
+레벨이 목표(−55 dBFS)에 닿는지 본다. 창을 닫으면 채널별 요약(바닥, 소리 날 때 레벨, 험, 잘림, 펄스, 극성 의심)이 나온다.
+
+`array_check.py` 는 [1] 채널별 회로(험 / 바닥 / 펄스 / 레벨 / 잘림 / 극성), [2] TDOA(쌍별 도착 시간 차, 추정 위치,
+존 ratio), [3] 재생 목록 항목별 탐지를 낸다. [3] 은 녹음을 시간표와 자동으로 맞춘 뒤, 같은 소리를 원본 파일 그대로
+넣었을 때와 비교한다 (차이가 나면 모델이 아니라 스피커 → 부스 → 마이크 경로 탓이다). 결과는 `<이름>.check.txt / .csv`.
+
+`--monitor` 는 보드가 보낸 16비트 값의 범위와 레벨을 0.5초마다 채널별로 찍고 `data/rim/monitor_날짜_시각.csv` 에
+남긴다 (`--name` 을 주면 그 이름으로, 원본 WAV 와 함께). 입력에 아무것도 오지 않으면
+−96.3 dBFS, 값 −1~0 에 붙어 있다 (2026-11-13 의 첫 4채널 녹음이 네 채널 모두 이 상태였다).
+**이 보드는 PC 가 포트를 닫으면 스트림이 멈춘다. 받기를 한 번 끝낼 때마다 리셋 버튼을 눌러야 한다.**
 
 `live_demo.py` 의 예전 옵션 `--thr / --on-thr / --off-thr / --model` 은 없어졌다. 임계값과 모델은 `product_gate.json` 에서 정한다.
 의존 패키지는 `detector/requirements.txt` (scikit-learn 은 1.6.1 고정: 저장된 모델과 맞춰야 한다).
@@ -217,20 +261,29 @@ python hw_check.py rec.wav --all
 
 ## 다음 단계
 
-1. **보드에 올라간 스트림 속도 확인** — `firmware/src/main.cpp` 의 `RAW_DECIMATION` 이 3 이면 보드는 17,361 Hz 로 보낸다.
-   `live_demo.py` 가 수신 속도로 알아채 경고하고 그 속도로 처리하지만, 위 수치는 52,082 Hz 기준이다. 1 을 권한다.
-2. **림 어레이 녹음 한 묶음** (각 30~60초, 4채널, `--rate 52082`) — 무음, 1 kHz 톤, 변기에 물 붓기(중앙 / 가장자리),
-   세면대 수돗물, 양치, 샤워, 변기에 앉아 말하기, 마스킹 음 단독, 물 붓기 + 마스킹 음.
-   `replay_array.py` 로 돌리면 존 비율 기준, 마스킹 음 대 소변 크기 비, 채널 선택 방식이 한 번에 정해진다.
-3. **보드 PC 에서 `live_demo.py` 첫 실행** — 2026-10-06 에 다시 썼고 실제 보드 / 화면 / 스피커로는 아직 돌리지 못했다.
-   확인 순서는 파일 머리말에 있다.
-4. **C 코드 내보내기** — GBDT → 배열, CMSIS-DSP 특징 추출 (데모는 PC 분류로 충분)
+1. **부스에서 4채널 점검 녹음** — 휴대폰을 부스 가운데에 두고 `data/rim/playlist/part1.wav` 를 최대 음량으로 틀며
+   `python array_check.py --port COM6 --name booth_part1`. [1] 에서 네 채널이 통과하는지(험, 펄스, 레벨 −55 dBFS 이상,
+   극성)부터 본다. 회로가 통과해야 [2], [3] 의 수치가 뜻이 있다.
+2. **배치 값 맞추기** (`array_config.json`) — [2] 가 잰 음원 위치로 `zone.center_m` 을 옮기고(지금은 정중앙 가정),
+   [1] 의 채널 감도 차를 `gain_calibration_db` 에, 뒤집힌 채널이 있으면 `channel_polarity` 에 적는다.
+   마이크 순서는 위에서 볼 때 `J1 J4 / J2 J3` (윗줄 = 의자 쪽)이고 음원(의자 위 변기 커버)은 J1-J4 쪽 벽에서 약 30cm 다
+   (2026-11-17, `array_config.json`). 녹음으로 순서를 확인한다: 마이크마다 옆에서 손뼉 → 그 J 가 '가장 큼 / 먼저 도착' (`channel_map_verified`).
+3. **존 게이트 기준 정하기** — [2] 의 ratio 분포와 [3] 의 '존 적용' 열을 보고 `product_gate.json` 의 `zone.ratio_thr` 을
+   정한 뒤 `enabled` 를 켠다. 부스 밖 소리(말소리, 발소리)를 따로 받아 그 ratio 와 갈리는지 확인한다.
+4. **탐지 임계값 보정** — part1~3 을 모두 받아 항목별 결과를 본다. 원본 파일보다 많이 떨어지면 임계값보다
+   소리 크기와 잡음 바닥을 먼저 본다. 임계값을 이 녹음으로 맞추면 검증은 학습에 쓰지 않은 항목(test / 다른 업로더)으로 한다.
+5. **펌웨어** — `firmware/src/main.cpp` 의 `RAW_DECIMATION` 은 커밋된 값이 3 인데 실제 보드는 전체 속도로 보내고 있었다
+   (2026-10-12 실측 52,104 프레임/초). `firmware/lib/tdoa/tdoa.c` 의 배치는 아직 45 cm 림 그대로다 (보드 안 TDOA 는
+   데모 경로에 쓰지 않는다. 쓰려면 마이크 위치, FS, MAX_LAG 를 부스 배치에 맞춰야 한다).
+6. **C 코드 내보내기** — GBDT → 배열, CMSIS-DSP 특징 추출 (데모는 PC 분류로 충분)
 
 ### 알려진 미검증 항목
 
 - 실제 PCM1840 + 마이크 녹음에서의 성능 (합성 잔향은 실제 화장실이 아니다)
 - 마스킹 음이 켜진 상태에서의 탐지, 림 마이크에서 마스킹 음과 소변의 크기 비
-- 존 판정 기준 (시뮬레이션으로만 정함. 변기 안 음원이 중심에서 13 cm 까지 퍼지면 통과율이 61~74% 로 떨어진다)
+- 존 판정 기준 (시뮬레이션으로만 정함. 변기 안 음원이 중심에서 13 cm 까지 퍼지면 통과율이 61~74% 로 떨어진다.
+  부스 배치에서는 자유음장 합성과 가벽 반사를 넣은 모의 녹음으로만 확인했다)
+- 네 채널 차동 회로 전체, 부스 배치에서의 위치추정 (`array_check.py` 는 모의 녹음과 가짜 보드로만 돌려 봤다)
 - 분류기는 직류와 120 Hz 험을 빼지 않는다 (험이 신호의 -20 dB 면 소변 검출 83 → 66%, 얹어 본 시험)
 - USB CDC 대역폭: 52 kHz 무데시메이션은 625 kB/s 로 한계에 가깝다.
   드롭이 나면 SDRAM 버스트 녹음으로 전환할 것.

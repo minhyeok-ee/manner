@@ -101,7 +101,8 @@ import runtime as R
 from array_processing import C     # 음속. 방 모델과 runtime.zone_metrics 가 같은 값을 써야 한다
 
 FS = 52082                     # array_config.json 의 실측 샘플레이트
-H = 0.225                      # 45cm 정사각 어레이의 반변
+H = 0.225                      # 45cm 정사각 어레이의 반변. 이 시뮬레이션은 예전 림 배치(욕실, 변기 림) 그대로다.
+                               # 2026-11-13 부터의 배치(1m 부스 모서리)는 다루지 않는다: 그쪽은 실제 녹음을 array_check.py 로 본다
 MICS = np.array([[-H, -H, 0], [H, -H, 0], [H, H, 0], [-H, H, 0]], float)
 TMAX = 0.35                    # 임펄스 응답 길이(초)
 DUR = 5.0                      # 음원 길이(초)

@@ -179,6 +179,9 @@ def run_file(a, engine, ch, names):
     import soundfile as sf
     x, fs = sf.read(a.wav, always_2d=True, dtype="float32")
     fs = float(a.rate or fs)
+    fixed = L.fix_sync_frames(x, scale=1.0 / 32768.0)        # 예전 수신 프로그램이 남긴 끝이 잘린 프레임
+    if fixed:
+        print(f"[참고] 끝이 잘린 프레임 {fixed}개 (한 채널 = 0x5AA5) 를 앞 프레임 값으로 바꿔 분석합니다")
     x = x.T                                                  # (채널, 샘플). 이득 보정 없이 원본 그대로
     if ch >= x.shape[0]:
         raise SystemExit(f"파일에 채널이 {x.shape[0]}개뿐입니다 (--jack {a.jack} = ch{ch}).")
@@ -313,7 +316,12 @@ def run_gui(a, engine, ch, names):
     pg.setConfigOptions(antialias=True, background="#111318", foreground="#C9CED6")
     app = pg.mkQApp("마이크 시험")
     win = pg.GraphicsLayoutWidget(show=True, title=f"마이크 시험 - J{ch + 1} ({where})")
-    win.resize(1400, 860)
+    scr = app.primaryScreen().availableGeometry() if app.primaryScreen() is not None else None
+    if scr is not None:                                      # 화면보다 큰 창은 잘린다: 화면에 맞춘다
+        win.resize(min(1400, int(scr.width() * 0.97)), min(860, int(scr.height() * 0.92)))
+        win.move(scr.left() + max(0, (scr.width() - win.width()) // 2), scr.top() + max(0, (scr.height() - win.height()) // 3))
+    else:
+        win.resize(1400, 860)
     # 상태 줄은 두 칸으로 나눈다 (한 줄로 길게 쓰면 창보다 넓어져 오른쪽 그래프가 잘린다)
     status_l = win.addLabel("", row=0, col=0, size="12pt")
     status_r = win.addLabel("", row=0, col=1, size="12pt")
@@ -363,7 +371,8 @@ def run_gui(a, engine, ch, names):
 
     rows = []
     hist = deque()                                           # (t, rms, band, hum, [다른 채널], {이름: 확률}, 켜짐)
-    st = {"spec": None, "t0": time.monotonic(), "next": HOP_S, "last_rx": src.rx, "clip": 0, "msg": ""}
+    st = {"spec": None, "t0": time.monotonic(), "next": HOP_S, "last_rx": src.rx, "rx_t": time.monotonic(),
+          "clip": 0, "msg": ""}
 
     def judge(t):
         w = src.ring.latest(n)
@@ -371,10 +380,12 @@ def run_gui(a, engine, ch, names):
             st["msg"] = "입력 채우는 중"
             return
         if src.rx == st["last_rx"]:
+            if time.monotonic() - st["rx_t"] < HOP_S:
+                return                                       # 화면이 잠깐 밀려 연달아 부른 것: 멈춘 게 아니다
             engine.step_audio(None, fs, t)
             st["msg"] = "입력 없음 (보드 연결 / 파일 끝)"
             return
-        st["last_rx"] = src.rx
+        st["last_rx"], st["rx_t"] = src.rx, time.monotonic()
         an = analyse(w, fs, ch)
         d = engine.step_audio(w, fs, t)
         rows.append({"t": t, "a": an, "d": d})
@@ -397,7 +408,10 @@ def run_gui(a, engine, ch, names):
         if a.wav is None and src.rate[0] == "measuring":
             status_l.setText("수신율 재는 중...")
             return
-        while t >= st["next"]:                               # 0.5초마다 판정 (밀리면 따라잡는다)
+        late = t - st["next"]
+        if late >= HOP_S:                                    # 밀렸다: 최신 창은 하나뿐이라 한 번만 본다
+            st["next"] += int(late // HOP_S) * HOP_S
+        if t >= st["next"]:                                  # 0.5초마다 판정
             judge(st["next"])
             st["next"] += HOP_S
         w = src.ring.latest(min(2 * n, src.ring.n))
@@ -418,7 +432,12 @@ def run_gui(a, engine, ch, names):
                 c.setData(ht, [np.nan if h[5][k] is None else h[5][k] for h in hist])
             edges = np.r_[ht, ht[-1] + HOP_S]
             c_gate.setData(edges, [1.0 if h[6] else 0.0 for h in hist])
-        rate = "" if a.wav is not None else f"  |  수신 {src.rate_latest or fs:,.0f}Hz, 손실 {src.lost}"
+        rate = ""
+        if a.wav is None:
+            frac = src.lost / max(1, src.rx + src.lost)
+            rate = f"  |  수신 {src.rate_latest or fs:,.0f}Hz, 손실 {src.lost} ({frac:.1%}), 잘린 {getattr(src, 'corrupt', 0)}"
+            if frac > 0.005:
+                rate = f"  |  <span style='color:#ff6060'><b>프레임 손실 {frac:.1%} - 기록이 끊깁니다</b></span>"
         status_l.setText(f"<b>J{ch + 1}</b>  {st['msg']}")
         status_r.setText(f"{st.get('msg2', '')}{rate}")
 

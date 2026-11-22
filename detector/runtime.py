@@ -46,6 +46,9 @@
      확인된 범위: 시뮬레이션의 '변기 안' 음원은 어레이 중심에서 6cm 안이다. 자유음장 계산으로는 중심에서
      8cm 까지 통과하고 12cm 부터는 그릇 안이어도 떨어진다 (존 격자가 ±ZONE_HALF 이기 때문). 200~1000Hz 에만
      에너지가 있는 소리도 떨어진다. 켜기 전에 실제 림 녹음으로 replay_array.py 의 [4] 를 볼 것.
+     (위 숫자는 예전 림 배치(45cm 정사각, 존 = 중심 ±10cm)의 것이다. 2026-11-13 부터 마이크는 1m x 1m 부스의
+     네 모서리에 있고, 존은 array_config.json 의 zone(중심 center_m, 반폭 half_m)에서 읽는다. 지금은 소리가
+     정중앙에서 난다고 보고 중심을 (0, 0) 으로 둔다. 새 배치의 ratio 기준은 array_check.py 로 실제 녹음을 보고 정한다.)
 
 [쓰는 법]
      eng = DecisionEngine()                       # product_gate.json + 모델 로드
@@ -96,11 +99,13 @@ ARRAY_CONFIG_PATH = os.path.join(paths.ROOT, "array_config.json")
 ZONE_FS_REF = 52082.0             # 아래 창 길이와 지연 격자의 기준 샘플레이트
 ZONE_WIN_REF = 2048               # 창 길이 (52kHz 에서 약 39ms). 샘플레이트에 비례해 늘리고 줄인다
 ZONE_BAND = (200.0, 8000.0)       # PHAT 대역 (Hz)
-ZONE_HALF = 0.10                  # 존 격자 반폭 (m)
+ZONE_HALF = 0.10                  # 존 격자 반폭 (m). 예전 림 배치(45cm)의 값. 지금 배치의 값은 array_config.json 의 zone
 ZONE_STEP = 0.005                 # 존 격자 간격 (m)
+ZONE_MAX_POINTS = 40000           # 존 격자점 수의 상한 (한 변 200점). 넘으면 설정 오류로 본다
 ZONE_SKIP_DB = 25.0               # 가장 큰 창보다 이만큼 조용한 창은 건너뛴다
 ZONE_LAG_MARGIN = 1.075           # 상관을 보는 최대 지연 = 가장 먼 마이크 쌍의 지연 x 이 값. 45cm 어레이에서
-                                  # 약 2.0ms (52,082Hz 에서 104 샘플, 펌웨어 tdoa.c 는 48kHz 에서 96 샘플)
+                                  # 약 2.0ms (52,082Hz 에서 104 샘플, 펌웨어 tdoa.c 는 48kHz 에서 96 샘플),
+                                  # 1m 부스(대각선 1.41m)에서 약 4.4ms (231 샘플)
 
 
 class ConfigError(ValueError):
@@ -342,14 +347,43 @@ def load_config(path=None):
     return _config_from_dict(raw, p)
 
 
+def make_zone(center=(0.0, 0.0, 0.0), half=ZONE_HALF, step=ZONE_STEP):
+    """존(소리가 나야 하는 자리) = {"center": (3,) m, "half": 반폭 m, "step": 격자 간격 m}.
+    center 를 (x, y) 두 값으로 주면 마이크 평면(z=0)으로 본다."""
+    c = np.asarray(center, dtype=float).ravel()
+    if len(c) == 2:
+        c = np.r_[c, 0.0]
+    if len(c) != 3 or not np.isfinite(c).all():
+        raise ValueError(f"존 중심은 [x, y] 또는 [x, y, z] (m) 여야 합니다 (지금 값: {center!r})")
+    half, step = float(half), float(step)
+    if not (half > 0 and step > 0 and step <= half):
+        raise ValueError(f"존 반폭 {half} / 격자 간격 {step} 이 이상합니다 (0 < 간격 <= 반폭)")
+    if (2 * int(round(half / step)) + 1) ** 2 > ZONE_MAX_POINTS:
+        raise ValueError(f"존 격자가 너무 촘촘합니다 (반폭 {half}m, 간격 {step}m). 간격을 넓히세요")
+    return {"center": c, "half": half, "step": step}
+
+
+RIM_ZONE = make_zone()            # 예전 림 배치(45cm 정사각)의 존: 어레이 중심 ±10cm, 0.5cm 격자
+
+
 def load_array_config(path=None):
-    """array_config.json -> {"fs": 샘플레이트, "mics": (4,3) 위치(m), "gains": 채널별 곱할 보정값}."""
+    """array_config.json -> {"fs": 샘플레이트, "mics": (4,3) 위치(m), "gains": 채널별 곱할 보정값,
+                             "polarity": 채널별 +1/-1, "zone": make_zone 의 dict, "axes": 좌표축 설명 글}.
+    gains 에는 극성이 이미 곱해져 있다 (극성이 뒤집힌 채널은 음수). 분류기는 극성에 상관없고,
+    위치추정 / 존 지표는 극성이 맞아야 하므로 이득 보정을 거는 곳에서 한 번에 바로잡는다."""
     p = os.fspath(path) if path is not None else ARRAY_CONFIG_PATH
     with open(p, encoding="utf-8") as fh:
         c = json.load(fh)
-    return {"fs": float(c["sample_rate_hz"]),
-            "mics": np.array(c["array"]["positions_m"], dtype=float),
-            "gains": np.array([10 ** (-g / 20.0) for g in c["gain_calibration_db"]], dtype=np.float32)}
+    mics = np.array(c["array"]["positions_m"], dtype=float)
+    pol = np.array(c.get("channel_polarity", [1] * len(mics)), dtype=float)
+    gdb = np.array(c["gain_calibration_db"], dtype=float)
+    if pol.shape != gdb.shape or not np.all(np.abs(pol) == 1.0):
+        raise ValueError(f"channel_polarity 는 채널마다 1 또는 -1 이어야 합니다 (지금 값: {pol.tolist()})")
+    z = c.get("zone") or {}
+    zone = make_zone(z.get("center_m", (0.0, 0.0, 0.0)), z.get("half_m", ZONE_HALF), z.get("step_m", ZONE_STEP))
+    return {"fs": float(c["sample_rate_hz"]), "mics": mics,
+            "gains": (10 ** (-gdb / 20.0) * pol).astype(np.float32),
+            "polarity": pol, "zone": zone, "axes": str(c["array"].get("axes_note", ""))}
 
 
 _GAINS = None
@@ -376,7 +410,7 @@ _MICS = None
 
 
 def default_mics():
-    """마이크 위치 (4,3). array_config.json 이 있으면 그 값, 없으면 45cm 정사각."""
+    """지금 배치의 마이크 위치 (4,3). array_config.json 의 값, 읽지 못하면 예전 림 배치(45cm 정사각)."""
     global _MICS
     if _MICS is None:
         try:
@@ -384,6 +418,20 @@ def default_mics():
         except (OSError, KeyError, ValueError):
             _MICS = mic_positions()
     return _MICS
+
+
+_ZONE = None
+
+
+def default_zone():
+    """지금 배치의 존. array_config.json 의 zone, 없으면 예전 림 배치의 값(RIM_ZONE)."""
+    global _ZONE
+    if _ZONE is None:
+        try:
+            _ZONE = load_array_config()["zone"]
+        except (OSError, KeyError, ValueError):
+            _ZONE = RIM_ZONE
+    return _ZONE
 
 
 # ====================================================================== 검출기
@@ -939,8 +987,10 @@ def run_gate(cfg, logit_arrays, hop_s=None, t0=WIN / SR, valid=None, blind_while
 _ZONE_GEO = {}
 
 
-def _zone_geometry(fs, mics):
-    key = (round(float(fs), 3), mics.tobytes())
+def _zone_geometry(fs, mics, zone=None):
+    zone = RIM_ZONE if zone is None else zone
+    zc, half, step = np.asarray(zone["center"], dtype=float), float(zone["half"]), float(zone["step"])
+    key = (round(float(fs), 3), mics.tobytes(), zc.tobytes(), half, step)
     g = _ZONE_GEO.get(key)
     if g is not None:
         return g
@@ -964,26 +1014,31 @@ def _zone_geometry(fs, mics):
     if nfft % 2 == 0 and up == 1:
         wgt[-1] = 1.0
     pmax = len(pairs) * float(wgt[band].sum()) / nfft
-    gx = np.arange(-ZONE_HALF, ZONE_HALF + 1e-9, ZONE_STEP)
+    # 존 격자: 중심 zc 를 지나는 수평면(마이크 평면과 나란한 z = zc[2])에서 ±half 를 step 간격으로
+    gx = np.arange(-half, half + 1e-9, step)
     zx, zy = np.meshgrid(gx, gx, indexing="xy")
-    zp = np.stack([zx.ravel(), zy.ravel(), np.zeros(zx.size)], 1)
+    zp = np.stack([zx.ravel(), zy.ravel(), np.zeros(zx.size)], 1) + zc[None, :]
     dz = np.linalg.norm(zp[:, None, :] - mics[None], axis=2)
     tau = np.array([(dz[:, i] - dz[:, j]) / C * fs * up for i, j in pairs]) + max_lag     # 잘라 낸 상관의 인덱스
     i0 = np.clip(np.floor(tau).astype(int), 0, 2 * max_lag - 1)
     fr = np.clip(tau - i0, 0.0, 1.0)
     g = {"win": win, "nfft": nfft, "up": up, "max_lag": max_lag, "band": band, "pmax": pmax,
-         "hann": np.hanning(win)[None, :], "zp": zp, "i0": i0, "fr": fr,
+         "hann": np.hanning(win)[None, :], "zp": zp, "i0": i0, "fr": fr, "pairs": pairs,
          "pi": np.array([p[0] for p in pairs]), "pj": np.array([p[1] for p in pairs]),
          "row": np.arange(len(pairs))[:, None]}
     _ZONE_GEO[key] = g
     return g
 
 
-def zone_metrics(sig4, fs, mics=None):
-    """4채널 신호 -> 창(약 39ms, 절반씩 겹침)별 '변기 안에서 온 소리인가' 지표.
+def zone_metrics(sig4, fs, mics=None, zone=None):
+    """4채널 신호 -> 창(약 39ms, 절반씩 겹침)별 '존(소리가 나야 하는 자리) 안에서 온 소리인가' 지표.
+
+    mics / zone 을 둘 다 주지 않으면 지금 배치(array_config.json 의 마이크 위치와 zone)를 쓴다.
+    mics 만 주면 존은 예전 림 배치의 값(RIM_ZONE: 어레이 중심 ±10cm, 0.5cm 격자)이다. 예전 시뮬레이션과
+    selfcheck 가 그렇게 부른다. 지금 배치로 부르는 도구는 load_array_config() 의 mics 와 zone 을 함께 넘긴다.
 
     펌웨어 tdoa.c 와 같은 방식 (2026-10-02 판 tdoa_zone_sim.analyse 에서 옮긴 계산. selfcheck (f2) 가 그 판의
-    고정 사본과 비교한다): 200~8000Hz PHAT, 림 평면(z=0) ±10cm 를 0.5cm 격자로 훑어 6개 쌍의 상관(분수
+    고정 사본과 비교한다): 200~8000Hz PHAT, 존 평면을 격자로 훑어 6개 쌍의 상관(분수
     지연은 선형 보간)을 더한 값이 가장 큰 점을 찾는다. 가장 큰 창보다 25dB 넘게 조용한 창은 뺀다.
     샘플레이트가 기준(52,082Hz)의 1/2, 1/3 이면 상관을 그 배수만큼 촘촘하게 뽑아 지연 격자를 맞춘다.
     fs 에는 스트림의 '실제' 샘플레이트를 줘야 한다. 1/3 로 줄인 스트림을 52,082 로 넘기면 지연이 1/3 로
@@ -998,17 +1053,28 @@ def zone_metrics(sig4, fs, mics=None):
       peak      : 정규화하지 않은 존 피크 (펌웨어의 power)
       frame_t   : 창 가운데 시각 (초, 입력의 처음이 0)
       n_total   : 조용해서 뺀 것까지 합친 창 수,  pmax: 이론 최댓값
+      pairs     : 마이크 쌍 목록 [(i, j), ...]. 아래 세 값의 열 순서
+      pair_lag_s: (창 수, 쌍 수) 쌍마다 상관이 가장 큰 지연(초). 양수면 i 가 j 보다 늦게 받았다
+      pair_peak : (창 수, 쌍 수) 그 상관값 (ratio 의 분모에 들어가는 값)
+      pair_neg  : (창 수, 쌍 수) 상관의 가장 작은(음의) 값. 크기가 pair_peak 보다 크면 두 채널의 극성이 반대다
     """
     sig = np.asarray(_as_float(sig4), dtype=np.float64)
     if sig.ndim != 2:
         raise ValueError(f"(채널, 샘플) 2차원 신호가 필요합니다 (지금 모양: {sig.shape})")
-    m = default_mics() if mics is None else np.asarray(mics, dtype=float)
+    if mics is None:
+        m = default_mics()
+        zone = default_zone() if zone is None else zone
+    else:
+        m = np.asarray(mics, dtype=float)
     if sig.shape[0] != len(m):
         raise ValueError(f"채널 {sig.shape[0]}개와 마이크 위치 {len(m)}개가 맞지 않습니다")
-    g = _zone_geometry(fs, m)
+    g = _zone_geometry(fs, m, zone)
     win, nfft, L, up = g["win"], g["nfft"], g["max_lag"], g["up"]
+    npair = len(g["pairs"])
     out = {"ratio": np.zeros(0), "norm_peak": np.zeros(0), "peak": np.zeros(0),
-           "est_xy": np.zeros((0, 2)), "frame_t": np.zeros(0), "n_total": 0, "pmax": g["pmax"]}
+           "est_xy": np.zeros((0, 2)), "frame_t": np.zeros(0), "n_total": 0, "pmax": g["pmax"],
+           "pairs": list(g["pairs"]), "pair_lag_s": np.zeros((0, npair)), "pair_peak": np.zeros((0, npair)),
+           "pair_neg": np.zeros((0, npair))}
     n = sig.shape[1]
     if n < win:
         return out
@@ -1018,7 +1084,7 @@ def zone_metrics(sig4, fs, mics=None):
     if not np.isfinite(rms).all() or rms.max() <= 0:
         return out
     floor = rms.max() * 10 ** (-ZONE_SKIP_DB / 20.0)
-    ratio, npk, pk, xy, ft = [], [], [], [], []
+    ratio, npk, pk, xy, ft, plag, ppk, pneg = [], [], [], [], [], [], [], []
     for a, r in zip(starts, rms):
         if r < floor:
             continue
@@ -1031,14 +1097,20 @@ def zone_metrics(sig4, fs, mics=None):
         cc = np.concatenate([cc[:, -L:], cc[:, :L + 1]], axis=1)          # 지연 -L..+L
         sz = (cc[g["row"], g["i0"]] * (1.0 - g["fr"]) + cc[g["row"], g["i0"] + 1] * g["fr"]).sum(axis=0)
         b = int(np.argmax(sz))
-        tot = float(cc.max(axis=1).sum())
+        cmax = cc.max(axis=1)
+        tot = float(cmax.sum())
         ratio.append(sz[b] / max(tot, 1e-9))
         npk.append(sz[b] / g["pmax"])
         pk.append(sz[b])
         xy.append(g["zp"][b, :2])
         ft.append((a + win / 2.0) / float(fs))
+        plag.append((cc.argmax(axis=1) - L) / (float(fs) * up))
+        ppk.append(cmax)
+        pneg.append(cc.min(axis=1))
     out.update(ratio=np.array(ratio), norm_peak=np.array(npk), peak=np.array(pk),
-               est_xy=np.array(xy).reshape(-1, 2), frame_t=np.array(ft))
+               est_xy=np.array(xy).reshape(-1, 2), frame_t=np.array(ft),
+               pair_lag_s=np.array(plag).reshape(-1, npair), pair_peak=np.array(ppk).reshape(-1, npair),
+               pair_neg=np.array(pneg).reshape(-1, npair))
     return out
 
 
@@ -1059,11 +1131,14 @@ class DecisionEngine:
     흐르는 시계를 넘기고, 새 샘플이 안 들어온 hop 에는 step_audio(None, fs, t) 로 시간만 흘려 보낸다.
     그래야 스트림이 끊겼을 때 세션이 제때 끝난다 (마지막 1초를 계속 다시 넣으면 마스킹이 켜진 채로 남는다)."""
 
-    def __init__(self, cfg=None, detectors=None, mics=None):
+    def __init__(self, cfg=None, detectors=None, mics=None, zone=None):
+        """mics / zone: 존 게이트가 쓰는 마이크 위치와 존. 둘 다 안 주면 지금 배치(array_config.json).
+        mics 만 주면 존은 예전 림 배치의 값이다 (zone_metrics 와 같은 규칙)."""
         self.cfg = load_config(cfg)
         self.detectors = load_detectors(self.cfg) if detectors is None else list(detectors)
         self.gate = ProductGate(self.cfg, self.detectors)
         self.mics = None if mics is None else np.asarray(mics, dtype=float)
+        self.zone = zone
 
     def reset(self):
         self.gate.reset()
@@ -1092,9 +1167,10 @@ class DecisionEngine:
         # 마이크 잡음의 방향일 뿐이라 계산하지 않는다
         if self.cfg.zone.enabled and a.ndim == 2 and valid:
             zm = default_mics() if m is None else np.asarray(m, dtype=float)
+            zn = self.zone if (self.zone is not None or m is not None) else default_zone()
             if a.shape[0] != len(zm):
                 raise ValueError(f"존 게이트: 채널 {a.shape[0]}개와 마이크 위치 {len(zm)}개가 맞지 않습니다")
-            zone = zone_summary(zone_metrics(w, fs, zm), self.cfg.zone.ratio_thr)
+            zone = zone_summary(zone_metrics(w, fs, zm, zn), self.cfg.zone.ratio_thr)
             if zone["n_frames"] > 0:
                 zone_ok = zone["pass_frac"] >= self.cfg.zone.min_frac
             zone["ok"] = zone_ok

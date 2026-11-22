@@ -29,7 +29,9 @@ import numpy as np
 
 C = 343.0                      # 음속 m/s
 FS = 52082                     # 하드웨어 실측 (1kHz 톤 기준, 4채널 3Hz 이내 일치)
-ARRAY_SIDE = 0.45              # 정사각 어레이 한 변 (m). 실측값
+ARRAY_SIDE = 0.45              # 정사각 어레이 한 변 (m). 예전 림 배치의 값. 이 파일의 시뮬레이션과 selfcheck 의
+                               # 고정 기준이 이 값을 쓴다. 지금 배치(1m 부스 모서리)는 array_config.json 에서 읽는다
+                               # (runtime.load_array_config / default_mics)
 
 # SRP-PHAT 탐색 격자 (림 평면 위쪽 반공간으로 제한)
 GRID_XY = np.arange(-0.34, 0.341, 0.02)

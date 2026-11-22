@@ -92,8 +92,8 @@ def variants_for(nch):
     return [f"ch{i}" for i in range(nch)] + ["loudest", "mean", "beam"]
 
 
-def analyse(sig, fs, cfg, dets, mics, progress=True):
-    """sig (채널, 샘플) -> hop 별 결과 dict.
+def analyse(sig, fs, cfg, dets, mics, progress=True, zone=None):
+    """sig (채널, 샘플) -> hop 별 결과 dict.  zone: 존 (runtime.make_zone). None 이면 예전 림 배치의 값.
       t                 (hop,)        창 끝 시각
       level_db          (hop, 채널)
       ac_db / dc_db     (hop, 채널)   직류를 뺀 RMS / 직류 오프셋 (dBFS)
@@ -151,7 +151,7 @@ def analyse(sig, fs, cfg, dets, mics, progress=True):
 
         zone_ok = None
         if nch == len(mics):
-            zm = R.zone_metrics(w, fs, mics)
+            zm = R.zone_metrics(w, fs, mics, zone)
             zs = R.zone_summary(zm, cfg.zone.ratio_thr)
             if zs["n_frames"] > 0:
                 zone_ok = zs["pass_frac"] >= cfg.zone.min_frac          # DecisionEngine.step_audio 와 같은 판정
@@ -319,7 +319,7 @@ def print_summary(res, cfg, dets, segs, hop_s):
     fr = res["frames"]
     if len(fr):
         print()
-        print(f"[4] 존 ratio (프레임 약 39ms 단위. 1 에 가까울수록 '가장 센 도달 방향이 변기 안'). "
+        print(f"[4] 존 ratio (프레임 약 39ms 단위. 1 에 가까울수록 '가장 센 도달 방향이 존 안'). "
               f"설정 임계 {cfg.zone.ratio_thr:g}, 1초 창에서 {cfg.zone.min_frac:.0%} 이상 통과해야 연다")
         print(f"  {'구간':<14s}{'프레임':>7s}{'5%':>7s}{'25%':>7s}{'중앙':>7s}{'75%':>7s}{'95%':>7s}  |  ratio >= "
               + "".join(f"{x:>6.2f}" for x in RATIO_GRID) + "  | 1초 창 통과")
@@ -405,9 +405,9 @@ def main(argv=None):
         print(f"샘플레이트가 이상합니다: {fs}")
         return 2
     sig = np.ascontiguousarray(x.T)
-    gain_on = False
-    if not a.no_gain_cal:
-        sig, gain_on = R.apply_gain_cal(sig, arr["gains"])      # 4채널에만 걸린다
+    # --no-gain-cal 은 감도 보정만 끈다. 극성(뒤집힌 채널)은 존 지표에 꼭 필요하므로 그대로 건다 (live_demo 와 같다)
+    sig, gain_on = R.apply_gain_cal(sig, arr["polarity"].astype(np.float32) if a.no_gain_cal else arr["gains"])
+    gain_on = gain_on and not a.no_gain_cal                      # 4채널에만 걸린다
 
     print(f"녹음: {os.path.basename(a.wav)}  {nch}채널, {sig.shape[1] / fs:.1f}초")
     for line in file_rate_notes(fs, float(header_fs), arr["fs"], nch):
@@ -431,7 +431,11 @@ def main(argv=None):
     if sig.shape[1] < int(round(fs)):
         print("  녹음이 1초보다 짧습니다: 앞을 0 으로 채운 창 하나로 판정합니다 (live_demo / stream_eval --wav-dir 와 같은 규칙).")
 
-    res = analyse(sig, fs, cfg, dets, arr["mics"])
+    zone = arr["zone"]
+    print(f"  배치: 한 변 {float(np.linalg.norm(arr['mics'][1] - arr['mics'][0])):.2f}m, "
+          f"존 중심 ({zone['center'][0] * 100:+.0f}, {zone['center'][1] * 100:+.0f})cm ±{zone['half'] * 100:.0f}cm "
+          "(array_config.json)")
+    res = analyse(sig, fs, cfg, dets, arr["mics"], zone=zone)
     if not a.no_hops:
         print()
         print_hops(res, cfg, dets)

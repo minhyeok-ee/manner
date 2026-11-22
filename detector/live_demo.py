@@ -104,7 +104,8 @@ def pip_hint(*pkgs):
 # ---- 처리 파라미터 ------------------------------------------------------
 # 샘플 수는 전부 '실효 샘플레이트'(수신율 확인을 거친 값)에서 계산한다. 상수로 박아 두지 않는다.
 LOC_WIN_S = 4096 / 52082.0   # 위치추정 창 길이(초). 52,082Hz 에서 4096 샘플(약 79ms). 짧을수록 반응이 빠르다
-LOC_MAX_TAU_S = 0.0025       # GCC 를 보는 최대 지연(초). 대각선 마이크 쌍의 1.86ms 보다 넉넉하게
+LOC_TAU_MARGIN = 1.1         # GCC 를 보는 최대 지연 = 가장 먼 마이크 쌍의 지연 x 이 값
+                             # (1m 부스: 대각선 4.12ms -> 4.5ms. 예전 45cm 림: 1.86ms -> 2.0ms)
 LOC_BAND = (200.0, 8000.0)   # PHAT 대역(Hz). 펌웨어 tdoa.c / runtime.zone_metrics 와 같은 대역
 LOC_INTERP = 2               # GCC 시간축 보간 배수
 LOC_GATE_DB = -60.0          # 이보다 조용하면 위치추정을 건너뛴다 (점이 튀는 것 방지)
@@ -119,16 +120,17 @@ RING_S = 3.0                 # 링버퍼 길이(초)
 #   합성 신호로만 확인했다(자유음장 + 욕실 이미지 소스, 32개 조건, 79ms 창): 쉬운 조건은 예전과 같고(0~1cm),
 #   소변 녹음을 음원으로 쓴 조건에서 중앙 오차 3cm -> 1cm, 잔향이 강한 한 조건의 90% 오차 36cm -> 1cm.
 
-# [알려진 편향] 아래 격자는 z 를 GRID_Z 로 고정한다.
-#   실제 음원이 그보다 높으면 추정 (x,y) 가 체계적으로 '중심 쪽'으로 끌려온다.
-#     실제 z=15cm -> 오차 0~1cm      (가정과 일치)
-#     실제 z=30cm -> 오차 4cm
-#     실제 z=50cm -> 오차 9cm
-#     실제 z=80cm -> 오차 12cm       (사분면은 맞지만 크기가 절반 이하)
-#   스피커로 테스트할 때만 높이를 의식할 것. 이 추정은 화면 표시용이고 판정에는 쓰지 않는다.
-GRID_Z = 0.15
-GRID_HALF = 0.34             # 탐색 격자 반폭 (m)
-GRID_STEP = 0.02             # 탐색 격자 간격 (m)
+# [탐색 격자] 마이크 배치에서 정한다 (SrpMap). 마이크가 놓인 정사각 안쪽 전체를 GRID_STEP 간격으로 훑고,
+#   높이(z)는 존 중심의 z (array_config.json 의 zone.center_m[2]) 로 고정한다.
+#   1m 부스: ±0.5m 를 1cm 간격 (101 x 101점). 마이크가 가벽 모서리에 있으므로 부스 안이 곧 탐색 범위다.
+#   부스 밖에서 온 소리는 가장자리의 어느 점으로 나온다.
+# [알려진 편향] 실제 음원의 높이가 격자의 z 와 다르면 추정 (x,y) 가 체계적으로 '중심 쪽'으로 끌려온다.
+#   정중앙의 음원은 높이가 얼마든 네 마이크까지 거리가 같아 편향이 없다. 중앙에서 벗어난 음원일수록,
+#   높이 차가 클수록 커진다 (예전 45cm 림 배치에서 높이 차 15cm 에 4cm, 35cm 에 9cm 였다).
+#   이 추정은 화면 표시용이고 판정에는 쓰지 않는다.
+GRID_SPAN = 1.0              # 탐색 격자 반폭 = 마이크 좌표의 최대 절댓값 x 이 값
+GRID_STEP = 0.01             # 탐색 격자 간격 (m)
+GRID_MAX_SIDE = 121          # 한 변의 격자점 수 상한. 넘으면 간격을 넓힌다
 TRAIL = 25                   # 잔상 개수
 
 # ---- 수신율 확인 / 안전장치 ---------------------------------------------
@@ -136,6 +138,10 @@ RATE_TOL = 0.02              # 설정값(또는 그 1/3)과 이 비율 안이면
 RATE_SETTLE_S = 0.3          # 포트를 연 직후 밀려 있던 분량은 재지 않는다
 RATE_SPAN_S = 2.0            # 수신율을 재는 시간
 DECIM = 3                    # 펌웨어 RAW_DECIMATION 이 켜져 있을 때의 배수
+RX_BUFFER_BYTES = 4 << 20    # 드라이버 수신 버퍼 요청 크기. pyserial 의 Windows 기본값은 4096바이트 = 6.5ms 분량이라,
+                             # 화면을 그리느라 수신 스레드가 그보다 오래 못 돌면 보드가 블록을 통째로 잃는다
+                             # (2026-11-17 booth_cal_part1: 4채널 그래프 화면으로 받는 동안 프레임의 25% 손실). 4MB = 6.7초 분량
+READ_MIN_BYTES = 65536       # 한 번에 읽는 최소 요청 크기. 드라이버 버퍼에 더 쌓여 있으면 쌓인 만큼 한 번에 읽는다
 READ_TIMEOUT_S = 0.02        # 시리얼 read 대기. 0.1초로 두면 hop(0.5초)마다 들어오는 양이 0.1초 단위로
                              # 흔들릴 수 있어 끊김 판정(80% = 0.4초)의 경계에 걸린다
 REOPEN_S = 2.0               # 시리얼이 끊기면 이 간격으로 다시 연다. 이 시간 동안 한 바이트도 안 와도 다시 연다
@@ -269,13 +275,30 @@ class Ring:
             self.w = e % self.n
             self.total += m
 
+    def latest_total(self, m):
+        """(가장 최근 m 샘플 또는 None, 그 창의 끝까지 들어온 샘플 수). 둘을 같은 순간에 읽는다."""
+        with self.lock:
+            total = self.total
+        while True:
+            w = self.latest(m)
+            with self.lock:
+                if self.total == total:
+                    return w, total
+                total = self.total
+
     def latest(self, m):
         """가장 최근 m 샘플을 시간순으로 반환. 아직 m 개가 안 들어왔으면 None.
         (스트림이 멈춰도 같은 샘플을 계속 돌려준다. 새 샘플인지는 total 로 확인해야 한다.)"""
+        return self.ending_at(None, m)
+
+    def ending_at(self, end, m):
+        """Return a fixed sample window, or None if it has not arrived or was overwritten."""
         with self.lock:
-            if self.total < m or m > self.n:
+            end = self.total if end is None else end
+            age = self.total - end
+            if age < 0 or end < m or age + m > self.n:
                 return None
-            idx = (self.w - m) % self.n
+            idx = (self.w - age - m) % self.n
             if idx + m <= self.n:
                 return self.buf[:, idx:idx + m].copy()
             k = self.n - idx
@@ -494,6 +517,24 @@ class Source:
         """(--fast 전용) 스트림 시각 t 까지의 샘플을 지금 밀어 넣는다."""
 
 
+SYNC_WORD = 0x5AA5                   # 23205: 프레임 머리 A5 5A 를 int16 (little endian) 으로 읽은 값
+
+
+def fix_sync_frames(x, prev=None, scale=1.0):
+    """(샘플, 채널) 기록에서 '끝이 잘린 프레임'을 앞 프레임 값으로 바꾼다 (x 를 그 자리에서 고친다).
+    2026-11-16 에 고치기 전의 Reader 는 보드가 블록 끝을 덜 보냈을 때 잘린 프레임을 그대로 받았다. 그런 프레임은
+    한 채널이 0x5AA5(다음 프레임의 머리), 그다음 채널이 seq 조각이라 그 녹음에 한 샘플짜리 큰 뾰족이로 남아 있다.
+    scale: 값의 배율 (int16 이면 1, -1~1 실수면 1/32768). prev: x 바로 앞의 프레임 (블록으로 나눠 읽을 때).
+    반환 바꾼 프레임 수. 진짜 소리가 우연히 정확히 23205 인 샘플도 바뀌지만 앞 프레임 값이라 영향이 없다."""
+    if x.ndim != 2 or x.shape[1] != NCH or len(x) == 0:
+        return 0
+    target = np.asarray(SYNC_WORD * scale, dtype=x.dtype)
+    rows = np.flatnonzero((x == target).any(axis=1))
+    for i in rows:
+        x[i] = x[i - 1] if i > 0 else (prev if prev is not None else 0)
+    return int(len(rows))
+
+
 class Reader(Source):
     """시리얼에서 12바이트 프레임을 읽어 링버퍼에 넣는다.
     읽다가 오류가 나거나, REOPEN_S 동안 한 바이트도 안 오거나, 바이트는 오는데 프레임을 못 찾으면
@@ -506,11 +547,20 @@ class Reader(Source):
         self.port, self.baud = port, baud
         self.gains = np.asarray(gains, dtype=np.float32)
         self.n_open = 0                      # 포트를 연 횟수
+        self.corrupt = 0                     # 끝이 잘려 버린 프레임 수 (보드가 블록을 덜 보낸 횟수)
+        self.backlog_bytes = 0               # 읽으러 갔을 때 드라이버 버퍼에 쌓여 있던 양 (화면이 실제보다 늦는 정도)
         self._last_msg = None
         self.recorder = None                 # --record: 받은 원본을 WAV 로 남긴다
+        self._tx = queue.Queue()             # 보드로 보낼 명령 (send). 수신 스레드가 읽기 사이에 쓴다
+        self.anc = None
 
     def describe(self):
         return f"시리얼 {self.port}"
+
+    def send(self, data):
+        """보드로 보낼 바이트를 줄에 넣는다 (마스킹 명령 등). 포트는 수신 스레드만 만진다:
+        다음 읽기가 끝난 뒤(최대 READ_TIMEOUT_S 뒤)에 나간다. 연결이 끊겨 있으면 다시 연결된 뒤에 나간다."""
+        self._tx.put(bytes(data))
 
     def _say(self, msg):
         if msg != self._last_msg:            # 같은 오류를 2초마다 되풀이해 찍지 않는다
@@ -519,6 +569,9 @@ class Reader(Source):
 
     def run(self):
         import serial
+        # 다른 스레드(화면, 판정)가 파이썬 코드를 도는 동안 이 스레드가 차례를 받는 간격. 기본 5ms 는 드라이버 버퍼에
+        # 쌓이는 속도(4KB = 6.5ms)에 비해 길다: 1ms 로 줄여 수신이 덜 밀리게 한다
+        sys.setswitchinterval(min(sys.getswitchinterval(), 0.001))
         while not self.stop.is_set():
             try:
                 self._session(serial)
@@ -532,8 +585,15 @@ class Reader(Source):
     def _session(self, serial):
         ser = serial.Serial(self.port, self.baud, timeout=READ_TIMEOUT_S)
         try:
+            try:                                 # 드라이버가 무시할 수도 있다 (그래서 손실 수를 늘 화면에 보인다)
+                ser.set_buffer_size(rx_size=RX_BUFFER_BYTES)
+            except Exception:
+                pass
             time.sleep(0.3)
             ser.reset_input_buffer()
+            if self.anc is not None:
+                ser.write_timeout = 0.15
+                self.anc.open(ser, self.ring.total)
             self.n_open += 1
             self.connected = True
             self.rate = ("measuring", None, None)
@@ -545,8 +605,23 @@ class Reader(Source):
             synced = False
             t_data = t_frame = time.monotonic()
             while not self.stop.is_set():
-                c = ser.read(65536)
+                # 밀린 분량이 있으면 한 번에 다 읽는다. 64KB 씩만 읽으면, 화면이 파이썬을 오래 붙잡는 PC 에서는 읽는 속도가
+                # 들어오는 속도(625KB/초)를 못 따라가 드라이버 버퍼에 쌓이고 화면이 그만큼 늦게 따라온다
+                try:
+                    waiting = int(ser.in_waiting)
+                except Exception:
+                    waiting = 0
+                self.backlog_bytes = waiting
+                if self.anc is not None:
+                    self.anc.check_input(ser, waiting, self.ring.total)
+                c = ser.read(max(READ_MIN_BYTES, min(waiting, RX_BUFFER_BYTES)))
                 now = time.monotonic()       # 이 read 가 돌려준 바이트의 도착 시각
+                while True:                  # 보드로 보낼 명령이 있으면 지금 쓴다 (한두 바이트)
+                    try:
+                        out = self._tx.get_nowait()
+                    except queue.Empty:
+                        break
+                    ser.write(out)
                 if c:
                     buf.extend(c)
                     t_data = now
@@ -563,26 +638,35 @@ class Reader(Source):
                         continue
                     del buf[:i]
                     synced = True
-                n = (len(buf) // FRAME) * FRAME
-                if n == 0:
+                # 프레임은 '다음 프레임의 머리(A5 5A)까지 보일 때'만 받는다. 보드가 256 프레임 블록의 끝을 덜 보내면
+                # (USB 쓰기가 다 나가지 못한 경우) 잘린 프레임의 뒷부분에 다음 블록의 머리와 seq 가 들어와, 그 프레임은
+                # 자기 머리가 멀쩡해서 통과하고 한 채널이 0x5AA5(23205), 다음 채널이 seq 조각이 된다
+                # (2026-11-16 녹음: J3/J1 에 분당 40번 넘게). 그래서 뒤 프레임의 머리로 앞 프레임이 온전한지 확인한다
+                n = ((len(buf) - 2) // FRAME) * FRAME
+                if n <= 0:
                     continue
-                a = np.frombuffer(bytes(buf[:n]), dtype=np.uint8).reshape(-1, FRAME)
-                ok = (a[:, 0] == MAGIC0) & (a[:, 1] == MAGIC1)
+                b = np.frombuffer(bytes(buf[:n + 2]), dtype=np.uint8)
+                head = (b[0:n + 1:FRAME] == MAGIC0) & (b[1:n + 2:FRAME] == MAGIC1)    # 프레임 수 + 1 개
+                ok = head[:-1] & head[1:]
+                a = b[:n].reshape(-1, FRAME)
                 if not ok.all():
                     bad = int(np.argmax(~ok))
-                    a = a[:bad]
+                    a = a[:bad]                              # 잘린 프레임(bad)은 버린다
                     synced = False
-                    used = (bad + 1) * FRAME
+                    used = bad * FRAME + 2                   # 그 머리까지만 버리고, 그 안에 든 다음 머리부터 다시 찾는다
+                    if head[bad]:
+                        self.corrupt += 1
                 else:
                     used = n
+                gone = 0
                 if len(a):
                     t_frame = now
                     seq = a[:, 2].astype(np.uint16) | (a[:, 3].astype(np.uint16) << 8)
                     pcm = a[:, 4:].copy().view(np.int16).reshape(-1, NCH)
                     s = seq.astype(np.int32)
-                    gone = 0
-                    if prev is not None:
-                        d = (np.diff(np.r_[prev, s]) - 1) & 0xFFFF
+                    if prev is not None or self.anc is not None:
+                        sequence = np.r_[prev, s] if prev is not None else s
+                        d = (np.diff(sequence) - 1) & 0xFFFF
                         gone = int(d[d != 0].sum())
                         self.lost += gone
                     prev = int(seq[-1])
@@ -607,9 +691,13 @@ class Reader(Source):
                                 self.recorder.set_rate(fs_eff or r)
                             self.error = None
                             self._last_msg = None
+                if self.anc is not None:
+                    self.anc.frames(ser, self.ring.total, now, bool(len(a)), not synced or bool(gone))
                 del buf[:used]
         finally:
             self.connected = False
+            if self.anc is not None:
+                self.anc.close(ser)
             try:
                 ser.close()
             except Exception:
@@ -656,6 +744,9 @@ class WavSource(Source):
         self.stall = stall
         self.pos = 0
         self.tail_cut = False                # 파일이 hop 중간에서 끝났다 (요청받은 시각까지 못 채웠다)
+        self._int16 = nch == NCH and self.f.subtype == "PCM_16"   # 보드에서 받은 4채널 원본 형식
+        self.fixed = 0                       # fix_sync_frames 로 바꾼 프레임 수
+        self._last_row = None
         # 이득 보정은 어레이(4채널) 녹음에만 건다. 모노 파일은 어레이 마이크가 아니다
         g = np.ones(nch, dtype=np.float32)
         if gains is not None and nch == NCH:
@@ -688,6 +779,9 @@ class WavSource(Source):
                     if len(blk) == 0:                     # 헤더보다 짧은 파일 (녹음이 중간에 끊긴 경우)
                         self.frames = self.pos
                         break
+                    if self._int16:                       # 예전 Reader 로 받은 4채널 녹음의 잘린 프레임
+                        self.fixed += fix_sync_frames(blk, self._last_row, 1.0 / 32768.0)
+                        self._last_row = blk[-1].copy()
                     self.ring.push(blk * self.gains)
                     self.pos += len(blk)
                     self.rx += len(blk)
@@ -771,17 +865,24 @@ class FileClock:
 
 # ====================================================================== 화면용 위치추정
 class SrpMap:
-    """화면에 점을 찍기 위한 2차원 SRP-PHAT. z 를 GRID_Z 로 고정하고 (x,y) 만 훑는다.
-    판정에는 쓰지 않는다. 샘플 수(창 길이, 최대 지연)는 넘겨받은 샘플레이트에서 계산한다."""
+    """화면에 점을 찍기 위한 2차원 SRP-PHAT. 높이(z)를 고정하고 (x,y) 만 훑는다.
+    판정에는 쓰지 않는다. 샘플 수(창 길이, 최대 지연)는 넘겨받은 샘플레이트에서, 탐색 격자와 최대 지연은
+    마이크 배치에서 계산한다. z: 격자의 높이 (m, 마이크 높이 기준). 보통 존 중심의 z 를 넘긴다."""
 
-    def __init__(self, mics, fs):
+    def __init__(self, mics, fs, z=0.0):
         self.mics = np.asarray(mics, dtype=float)
         self.fs = float(fs)
+        self.z = float(z)
         self.n = max(256, int(round(LOC_WIN_S * self.fs)))          # 창 길이 (샘플)
-        self.ms = int(LOC_MAX_TAU_S * self.fs) + 2                   # 최대 지연 (샘플)
-        gx = np.arange(-GRID_HALF, GRID_HALF + 1e-9, GRID_STEP)
+        dmax = max(float(np.linalg.norm(self.mics[i] - self.mics[j])) for i, j in PAIRS)
+        self.max_tau = dmax / C * LOC_TAU_MARGIN                     # 최대 지연 (초)
+        self.ms = int(self.max_tau * self.fs) + 2                    # 최대 지연 (샘플)
+        self.half = float(np.max(np.abs(self.mics[:, :2]))) * GRID_SPAN
+        self.step = max(GRID_STEP, 2.0 * self.half / (GRID_MAX_SIDE - 1))
+        k = int(round(self.half / self.step))
+        gx = np.arange(-k, k + 1) * self.step
         pts = np.stack(np.meshgrid(gx, gx, indexing="ij"), -1).reshape(-1, 2)
-        self.grid = np.hstack([pts, np.full((len(pts), 1), GRID_Z)])
+        self.grid = np.hstack([pts, np.full((len(pts), 1), self.z)])
         d = np.linalg.norm(self.grid[:, None, :] - self.mics[None, :, :], axis=2) / C
         # gcc_phat 이 돌려주는 상관의 지연축은 -ms..+ms 를 1/(fs*LOC_INTERP) 간격으로 나눈 것이다.
         # 격자점마다 기대 지연의 '분수' 인덱스를 구해 두고, 조회할 때 양옆 두 값을 선형 보간한다.
@@ -794,7 +895,7 @@ class SrpMap:
             self.fr.append(k - i0)
 
     def locate(self, sig):
-        """sig (4, 샘플) -> (추정 위치 (x, y, GRID_Z), 쌍 평균 점수)."""
+        """sig (4, 샘플) -> (추정 위치 (x, y, z), 쌍 평균 점수)."""
         score = np.zeros(len(self.grid))
         for k, (i, j) in enumerate(PAIRS):
             cc, _ = gcc_phat(sig[i], sig[j], self.fs, self.ms, interp=LOC_INTERP, band=LOC_BAND)
@@ -835,13 +936,14 @@ class Pipeline:
 
     run() 을 스레드 하나에서 돌린다. 화면 쪽은 view(마지막 Hop)와 history() 만 읽는다."""
 
-    def __init__(self, engine, source, mics, masker=None, clock=None, max_mask_s=180.0):
+    def __init__(self, engine, source, mics, masker=None, clock=None, max_mask_s=180.0, zone=None):
         self.engine = engine
         self.cfg = engine.cfg
         self.source = source
         self.ring = source.ring
         self.nch = source.nch
         self.mics = np.asarray(mics, dtype=float)
+        self.zone = zone                     # 존 (runtime.make_zone). None 이면 예전 림 배치의 값
         self.masker = masker
         self.clock = clock or WallClock()
         self.hop_s = float(self.cfg.hop_s)
@@ -1009,7 +1111,8 @@ class Pipeline:
             zone = d.zone
             if zone is None:
                 try:
-                    zone = R.zone_summary(R.zone_metrics(sig, self.fs, self.mics), self.cfg.zone.ratio_thr)
+                    zone = R.zone_summary(R.zone_metrics(sig, self.fs, self.mics, self.zone),
+                                          self.cfg.zone.ratio_thr)
                 except Exception as e:
                     if not self._zone_err:
                         msgs.append(f"[존 지표 오류] {type(e).__name__}: {e}")
@@ -1280,16 +1383,26 @@ def run_gui(pipe, a):
     win = pg.GraphicsLayoutWidget(show=True, title="매너 변기 실시간 데모")
     win.resize(1150, 700)
 
-    pv = win.addPlot(row=0, col=0, title="어레이 평면도 (위에서 본 모습)")
+    zone = pipe.zone if pipe.zone is not None else R.RIM_ZONE
+    zc, zh = zone["center"], zone["half"]
+    lim = float(np.max(np.abs(mics[:, :2]))) * GRID_SPAN + 0.08
+    pv = win.addPlot(row=0, col=0, title="평면도 (위에서 본 모습) · 점선 네모 = 소리가 나야 하는 자리(존)")
     pv.setAspectLocked(True)
-    pv.setXRange(-0.40, 0.40)
-    pv.setYRange(-0.40, 0.40)
+    pv.setXRange(-lim, lim)
+    pv.setYRange(-lim, lim)
     pv.showGrid(x=True, y=True, alpha=0.3)
+    ring_xy = np.vstack([mics[:, :2], mics[:1, :2]])       # 마이크를 잇는 네모 (부스 가벽)
+    pv.plot(ring_xy[:, 0], ring_xy[:, 1], pen=pg.mkPen((70, 90, 130), width=1))
+    pv.plot([zc[0] - zh, zc[0] + zh, zc[0] + zh, zc[0] - zh, zc[0] - zh],
+            [zc[1] - zh, zc[1] - zh, zc[1] + zh, zc[1] + zh, zc[1] - zh],
+            pen=pg.mkPen((120, 220, 140), width=1, style=dash))
     pv.addItem(pg.ScatterPlotItem(x=mics[:, 0], y=mics[:, 1], size=18,
                                   symbol="s", brush=pg.mkBrush(80, 140, 255),
                                   pen=pg.mkPen("w", width=1)))
     for i, m in enumerate(mics):
-        t = pg.TextItem(f"ch{i}", color=(180, 200, 255), anchor=(0.5, 1.4))
+        # 글자는 네모 안쪽으로 (모서리 마이크의 이름이 화면 밖으로 나가지 않게)
+        t = pg.TextItem(f"ch{i} (J{i + 1})", color=(180, 200, 255),
+                        anchor=(0.0 if m[0] < 0 else 1.0, 1.0 if m[1] < 0 else 0.0))
         t.setPos(m[0], m[1])
         pv.addItem(t)
     trail = pg.ScatterPlotItem(size=12, pen=None)
@@ -1350,12 +1463,14 @@ def run_gui(pipe, a):
             bars.setOpts(height=np.maximum(db, -100))
             if pipe.fs and nch == NCH and db.max() > LOC_GATE_DB:
                 if ui["srp"] is None or ui["srp"].fs != pipe.fs:
-                    ui["srp"] = SrpMap(mics, pipe.fs)          # 샘플레이트가 정해지면(바뀌면) 지연 표를 새로 만든다
+                    ui["srp"] = SrpMap(mics, pipe.fs, z=zc[2])  # 샘플레이트가 정해지면(바뀌면) 지연 표를 새로 만든다
                 pos, _ = ui["srp"].locate(sig)
                 hist.append((pos[0], pos[1]))
                 cur.setData(x=[pos[0]], y=[pos[1]])
-                lab_pos.setText(f"위치  x {pos[0]*100:+5.1f} cm   "
-                                f"y {pos[1]*100:+5.1f} cm")
+                off = math.hypot(pos[0] - zc[0], pos[1] - zc[1])
+                inside = abs(pos[0] - zc[0]) <= zh + 1e-9 and abs(pos[1] - zc[1]) <= zh + 1e-9
+                lab_pos.setText(f"위치  x {pos[0]*100:+5.1f} cm   y {pos[1]*100:+5.1f} cm   "
+                                f"(존 중심에서 {off * 100:.0f} cm, 존 {'안' if inside else '밖'})")
                 hx = [h[0] for h in hist]
                 hy = [h[1] for h in hist]
                 br = [pg.mkBrush(255, 120, 120, int(30 + 150 * i / len(hist)))
@@ -1482,10 +1597,37 @@ def run_gui(pipe, a):
 
 
 # ====================================================================== 시작
-def make_masker(a):
+class H7Masker:
+    """마스킹 음을 PC 스피커가 아니라 보드(Portenta H7 + I2S DAC)가 낸다. PC 는 켜고 끄는 명령만 보낸다.
+    펌웨어(firmware/src/main.cpp)의 명령: 'M' 켜기 (3초 안에 다시 보내야 유지된다: 매 hop 마다 보낸다),
+    'm' 끄기, '0'~'9' 음량. 음량과 페이드는 보드가 정한다 (level_db 는 쓰지 않는다)."""
+
+    def __init__(self, source, volume=None):
+        self.source = source
+        self.on = False
+        if volume is not None:
+            source.send(str(int(volume)).encode("ascii"))
+
+    def drive(self, active, level_db=None):
+        self.on = bool(active)
+        self.source.send(b"M" if active else b"m")
+
+    def stop(self):
+        self.on = False
+        self.source.send(b"m")
+
+
+def make_masker(a, source=None):
     if a.no_mask:
         print("마스킹 출력 꺼짐 (--no-mask)")
         return None
+    if a.mask_out == "h7":
+        if not hasattr(source, "send"):
+            print("마스킹 출력 비활성: --mask-out h7 은 보드(--port)에 연결했을 때만 됩니다.")
+            return None
+        print("마스킹 출력: 보드(H7 I2S)가 냅니다. PC 는 켜기 / 끄기 명령만 보냅니다"
+              + ("" if a.h7_volume is None else f" (음량 {a.h7_volume})") + f", 연속 최대 {a.max_mask_s:g}초")
+        return H7Masker(source, a.h7_volume)
     try:
         import sounddevice as sd
         osr = int(sd.query_devices(kind="output")["default_samplerate"])
@@ -1540,6 +1682,11 @@ def build_parser():
                    help="분류기 입력: loudest | ch0..ch3 | mean | beam. 설정 파일 값을 덮어쓴다")
     g = ap.add_argument_group("마스킹")
     g.add_argument("--no-mask", action="store_true", help="마스킹 출력 끄기")
+    g.add_argument("--mask-out", choices=("pc", "h7", "anc"), default="pc",
+                   help="pc = PC 스피커, h7 = 보드 마스킹, anc = 보정된 H7 역위상 실험 (콘솔)")
+    g.add_argument("--anc-filter", metavar="PATH", help="anc 모드의 현장 보정 JSON 파일")
+    g.add_argument("--h7-volume", type=int, choices=range(10), default=None, metavar="0-9",
+                   help="--mask-out h7 일 때 보드의 음량 (9 가 가장 큼, 한 칸에 3dB. 기본: 보드의 기본값 6)")
     g.add_argument("--volume", type=float, default=-24.0,
                    help="마스킹 기본 음량 dBFS (기본 -24)")
     g.add_argument("--max-mask-s", type=float, default=180.0,
@@ -1583,6 +1730,15 @@ def main(argv=None):
         ap.error("--rate / --wav-stall 은 --wav 와 함께만 씁니다 (시리얼 입력의 샘플레이트는 수신율로 확인합니다)")
     if a.max_mask_s <= 0:
         ap.error("--max-mask-s 는 0 보다 커야 합니다")
+    if a.mask_out == "anc":
+        if not a.anc_filter or a.wav or a.no_mask or a.record is not None:
+            ap.error("anc 모드는 --port PORT --anc-filter FILE 로 실시간 수음합니다")
+        if a.cls_input is not None or a.hangover is not None or a.min_session is not None:
+            ap.error("anc 모드는 보정 파일의 기준 채널과 1초 연속 양성 조건을 사용합니다")
+        from anc_control import run
+        return run(a, Reader, R)
+    if a.anc_filter is not None:
+        ap.error("--anc-filter 는 --mask-out anc 와 함께 씁니다")
 
     # 필요한 패키지가 없으면 장치를 열기 전에 알려 준다
     if not a.headless:
@@ -1616,8 +1772,12 @@ def main(argv=None):
     except (R.ConfigError, OSError, KeyError, ValueError) as e:
         print(f"설정 오류: {e}")
         return 2
-    nominal, mics = arr["fs"], arr["mics"]
-    gains = np.ones(NCH, dtype=np.float32) if a.no_gain_cal else arr["gains"]
+    nominal, mics, zone = arr["fs"], arr["mics"], arr["zone"]
+    # --no-gain-cal 은 감도 보정만 끈다. 극성(뒤집힌 채널)은 위치추정에 꼭 필요하므로 그대로 건다
+    gains = arr["polarity"].astype(np.float32) if a.no_gain_cal else arr["gains"]
+    side = float(np.linalg.norm(mics[1] - mics[0])) if len(mics) > 1 else 0.0
+    print(f"배치: 마이크 {len(mics)}개, 한 변 {side:.2f}m (array_config.json). "
+          f"존 중심 ({zone['center'][0] * 100:+.0f}, {zone['center'][1] * 100:+.0f})cm ±{zone['half'] * 100:.0f}cm")
 
     # 입력원
     if a.wav is not None:
@@ -1656,7 +1816,7 @@ def main(argv=None):
 
     # 판정 엔진
     try:
-        engine = R.DecisionEngine(cfg, mics=mics)
+        engine = R.DecisionEngine(cfg, mics=mics, zone=zone)
     except (R.ConfigError, OSError) as e:
         print(f"모델/설정 오류: {e}")
         source.close()
@@ -1668,10 +1828,10 @@ def main(argv=None):
         print("--fast: 실제 시간이 아니므로 마스킹 출력은 켜지 않습니다.")
         a.no_mask = True
     OUT.lossless = bool(a.fast)              # 최대 속도 재생에서는 hop 줄을 버리지 않는다
-    masker = make_masker(a)
+    masker = make_masker(a, source)
 
     pipe = Pipeline(engine, source, mics, masker=masker,
-                    clock=FileClock(source) if a.fast else WallClock(), max_mask_s=a.max_mask_s)
+                    clock=FileClock(source) if a.fast else WallClock(), max_mask_s=a.max_mask_s, zone=zone)
 
     # 실험 기록 (--record)
     recorder = hop_log = None

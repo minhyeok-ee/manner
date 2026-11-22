@@ -1,7 +1,8 @@
 """
 제품 판정 경로 자체 점검
 ========================
-runtime.py / product_gate.json / masking.py / array_processing.py / live_demo.py 를 고친 뒤에 돌린다.
+runtime.py / product_gate.json / array_config.json / masking.py / array_processing.py / live_demo.py /
+array_check.py 를 고친 뒤에 돌린다.
 pytest 없이 돌아가고, 하나라도 실패하면 종료 코드 1 로 끝난다. 2분 안에 끝난다.
 
 확인하는 것:
@@ -19,6 +20,9 @@ pytest 없이 돌아가고, 하나라도 실패하면 종료 코드 1 로 끝난
   (j)  엔진 전체 경로(step_audio = step_logits = run_gate)와 한 스텝 처리 시간
   (k1~k3) live_demo 의 판정 루프: 입력 끊김 / 연속 오류 / 시간 제한 / 콘솔이 멈췄을 때도 마스킹이 꺼지는가
        (가짜 입력원과 가짜 마스킹 장치로 돈다. 보드, 화면, 오디오 장치는 쓰지 않는다)
+  (l1) 지금 배치(array_config.json 의 마이크 위치와 존)에서 존 지표 / 쌍별 지연 / 극성 / 화면 위치추정이 맞는가.
+       배치 값을 박아 두지 않고 설정에서 읽어 시험하므로 zone.center_m 을 옮긴 뒤에도 그대로 돈다
+  (l2) array_check.py 의 부품: 채널 수치(대역 레벨, 험, 펄스), 극성 판별, 시간표 맞추기, 항목 채점
 
 (d) 는 data/raw/urine_real 의 녹음이 필요하다. 없으면 그 항목만 건너뛴다(SKIP, 실패로 치지 않는다).
 (j) 는 녹음이 없으면 합성 잡음으로 돈다. 처리 시간이 허용치를 넘으면 실패가 아니라 경고로 찍는다
@@ -1166,6 +1170,128 @@ def check_live_frozen_console():
         del L.print
     return ("print 가 돌아오지 않아도 판정 루프는 끝까지 돌고(28 hop) 입력이 끊기면 닫는다. 루프가 멈추면 감시 스레드가 "
             "메시지보다 먼저 끈다. 출력 큐가 차면 버리고 센다")
+
+
+# ---------------------------------------------------------------- 지금 배치 (array_config.json)
+@check("(l1) 지금 배치의 존 지표 / 화면 위치추정 (array_config.json)")
+def check_layout_zone():
+    import live_demo as L
+    arr = R.load_array_config()
+    mics, zone, fs = arr["mics"], arr["zone"], FS_ARRAY
+    zc, half = zone["center"], zone["half"]
+    need(len(mics) == 4 and np.all(np.abs(arr["polarity"]) == 1) and np.allclose(np.abs(arr["gains"]) > 0, True),
+         "array_config.json: 마이크 4개, 극성 ±1, 이득 > 0 이어야 한다")
+    g = R._zone_geometry(fs, mics, zone)
+    dmax = max(float(np.linalg.norm(mics[i] - mics[j])) for i, j in g["pairs"])
+    need(g["max_lag"] >= dmax / AP.C * fs, f"상관을 보는 최대 지연 {g['max_lag']} 샘플이 대각선 지연 {dmax / AP.C * fs:.0f} 샘플보다 짧다")
+    need(abs(g["zp"][:, 0].min() - (zc[0] - half)) < 1e-9 and abs(g["zp"][:, 1].max() - (zc[1] + half)) < 1e-9,
+         "존 격자가 center_m ± half_m 이 아니다")
+    rim = R._zone_geometry(fs, AP.mic_positions())             # mics 만 주면 예전 림 배치의 존이어야 한다
+    need(abs(rim["zp"][:, 0].max() - R.ZONE_HALF) < 1e-9 and len(rim["zp"]) == 41 * 41, "mics 만 준 호출의 존이 바뀌었다")
+    rng = np.random.default_rng(11)
+    src = rng.standard_normal(1 << 15)
+    inside = zc + np.array([0.6 * half, -0.4 * half, 0.0])
+    outside = zc + np.array([3.0 * half, 2.0 * half, 0.0])
+    sim = lambda p: AP.simulate_array(src, np.asarray(p, float), mics, fs=fs, snr_db=30.0, seed=1)
+    s_c, s_in, s_out = sim(zc), sim(inside), sim(outside)
+    z_c, z_in, z_out = (R.zone_metrics(s, fs, mics, zone) for s in (s_c, s_in, s_out))
+    z_def = R.zone_metrics(s_in, fs)                           # 아무것도 안 주면 지금 배치
+    need(np.array_equal(z_def["ratio"], z_in["ratio"]) and np.array_equal(z_def["est_xy"], z_in["est_xy"]),
+         "zone_metrics(sig, fs) 가 array_config.json 의 배치를 쓰지 않는다")
+    e_c = float(np.median(np.hypot(*(z_c["est_xy"] - zc[:2]).T)))
+    e_in = float(np.median(np.hypot(*(z_in["est_xy"] - inside[:2]).T)))
+    msg = (f"존 중심: ratio {np.median(z_c['ratio']):.3f} 위치오차 {e_c * 100:.1f}cm | 존 안 {inside[0] * 100:+.0f},{inside[1] * 100:+.0f}cm: "
+           f"ratio {np.median(z_in['ratio']):.3f} 오차 {e_in * 100:.1f}cm | 존 밖 {outside[0] * 100:+.0f},{outside[1] * 100:+.0f}cm: "
+           f"ratio {np.median(z_out['ratio']):.3f}")
+    need(np.median(z_c["ratio"]) > 0.95 and e_c <= 0.01, msg)
+    need(np.median(z_in["ratio"]) > 0.9 and e_in <= 0.015, msg)
+    need(np.median(z_out["ratio"]) < 0.6 and R.zone_summary(z_out, 0.87)["pass_frac"] < 0.1, msg)
+    # 쌍별 지연: 존 중심의 음원이면 기하에서 계산한 값과 한 샘플 안
+    d0 = np.linalg.norm(zc[None, :] - mics, axis=1)
+    exp = np.array([(d0[i] - d0[j]) / AP.C for i, j in z_c["pairs"]])
+    lag_err = float(np.max(np.abs(np.median(z_c["pair_lag_s"], axis=0) - exp)) * fs)
+    need(lag_err <= 1.0, f"쌍별 지연이 기하와 {lag_err:.1f} 샘플 다르다")
+    # 극성이 뒤집힌 채널: 그 채널이 낀 쌍은 음의 봉우리가 더 크다
+    flip = s_c.copy()
+    flip[2] *= -1.0
+    zf = R.zone_metrics(flip, fs, mics, zone)
+    inv = np.mean(-zf["pair_neg"] > zf["pair_peak"], axis=0)
+    has2 = np.array([2 in p for p in zf["pairs"]])
+    need(inv[has2].min() > 0.9 and inv[~has2].max() < 0.1, f"극성 반대 채널을 쌍 상관의 부호로 가르지 못한다 ({np.round(inv, 2)})")
+    # 화면용 위치추정: 탐색 격자가 마이크 정사각 전체, 최대 지연이 대각선보다 길다
+    sm = L.SrpMap(mics, fs, z=float(zc[2]))
+    need(sm.ms / fs >= dmax / AP.C and abs(sm.half - float(np.max(np.abs(mics[:, :2])))) < 1e-9, "SrpMap 격자 / 최대 지연")
+    p_out, _ = sm.locate(s_out[:, 8000:8000 + sm.n])
+    e_srp = float(np.hypot(p_out[0] - outside[0], p_out[1] - outside[1]))
+    need(e_srp <= 0.02, f"SrpMap 이 존 밖 음원을 {e_srp * 100:.1f}cm 틀리게 찍는다")
+    return msg + f" | 쌍별 지연 오차 {lag_err:.1f}샘플, 극성 반대 채널 판별, 화면 위치추정 오차 {e_srp * 100:.1f}cm (격자 {len(sm.grid)}점)"
+
+
+@check("(l2) array_check: 채널 수치 / 극성 / 시간표 맞추기 / 항목 채점")
+def check_array_check():
+    import tempfile
+    import array_check as A
+    fs = FS_ARRAY
+    rng = np.random.default_rng(12)
+    # 채널 수치: 백색잡음 -60dBFS 의 대역 레벨, 120Hz 험, 펄스
+    t = np.arange(fs) / fs
+    noise = rng.standard_normal(fs) * 1e-3
+    s0 = A.chan_stats(noise, fs)
+    exp_band = -60.0 + 10 * np.log10((A.BAND[1] - A.BAND[0]) / (fs / 2.0))
+    need(abs(s0["band"] - exp_band) < 0.5 and abs(s0["rms"] + 60.0) < 0.3 and s0["pulse"] == 0,
+         f"잡음 창: 대역 {s0['band']:.1f} (기대 {exp_band:.1f}), RMS {s0['rms']:.1f}, 펄스 {s0['pulse']:.0f}")
+    s1 = A.chan_stats(noise + 1e-3 * np.sqrt(2) * np.sin(2 * np.pi * 120 * t), fs)
+    need(abs(s1["hum"][A.HUM_HZ.index(120.0)] + 60.0) < 0.5 and s1["hum"][0] < -85, f"험 {s1['hum']}")
+    pul = noise.copy()
+    for k in range(56):
+        i = int((k + 0.5) * fs / 56)
+        pul[i:i + 30] += 0.02 * np.hanning(30)
+    s2 = A.chan_stats(pul, fs)
+    need(abs(s2["pulse"] - 56) <= 2 and s2["crest"] > s0["crest"] + 4, f"펄스 {s2['pulse']:.0f}회/초, 파고율 {s2['crest']:.1f}dB (잡음만 {s0['crest']:.1f}dB)")
+    # 극성: 존 중심의 음원, ch2 를 뒤집고 ch1 은 잡음만 (죽은 채널)
+    arr = R.load_array_config()
+    src = rng.standard_normal(6 * fs)
+    sig = AP.simulate_array(src, arr["zone"]["center"], arr["mics"], fs=fs, snr_db=30.0, seed=2)
+    sig *= 0.05 / np.sqrt(np.mean(sig ** 2))
+    sig[2] *= -1.0
+    sig[1] = rng.standard_normal(sig.shape[1]) * 1e-4
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, "pol.wav")
+        sf.write(p, np.clip(np.round(sig.T * 32768), -32768, 32767).astype(np.int16), fs, subtype="PCM_16")
+        rec = A.Recording(p)
+        need(rec.nch == 4 and abs(rec.dur - 6.0) < 0.01 and rec.win(0, 10).dtype == np.float32, "Recording")
+        signs, _, _ = A.detect_polarity(rec, arr)
+    need(signs is not None and signs[0] == 1 and signs[3] == 1 and signs[2] == -1 and not np.isfinite(signs[1]),
+         f"극성 판별 {signs} (기대: 같음, 판단 불가, 반대, 같음)")
+    # 시간표 맞추기: 켜짐/꺼짐 무늬를 7.3초 밀고 바닥 잡음을 얹는다. 다른 무늬와는 맞지 않아야 한다
+    def pattern(seed, n=6000):
+        r = np.random.default_rng(seed)
+        e, i = np.full(n, -90.0), 300
+        while i < n - 600:
+            d = int(r.integers(60, 500))
+            e[i:i + d] = -20.0 + r.normal(0, 3, min(d, n - i))
+            i += d + 75
+        return e
+    ref, other = pattern(1), pattern(2)
+    recd = np.r_[np.full(365, -70.0), np.maximum(ref[:3000] - 25.0, -70.0)] + rng.normal(0, 1.0, 3365)
+    t0, score, side = A.align(recd, ref)
+    _, score_o, side_o = A.align(recd, other)
+    need(abs(t0 - 7.3) < 0.03 and score > 0.8 and score >= A.ALIGN_MIN_RATIO * max(side, score_o),
+         f"맞추기: {t0:.2f}초 (기대 7.30), 점수 {score:.2f}, 다른 자리 {side:.2f}, 다른 무늬 {score_o:.2f}")
+    # 항목 채점: 그 항목에 걸친 창만 본다
+    cfg = gate_cfg()
+    rules = [R.Rule("x", 0.0, (2, 3))]
+    tt = 1.0 + 0.5 * np.arange(60)
+    z = np.full(60, -5.0)
+    z[[20, 21]] = 3.0                                          # 창 끝 11.0, 11.5초
+    ok = np.ones(60, bool)
+    hit = A.item_result(cfg, rules, tt, {"x": z}, ok, 9.0, 13.0)
+    miss = A.item_result(cfg, rules, tt, {"x": z}, ok, 13.0, 20.0)
+    one = A.item_result(cfg, rules, tt, {"x": z}, ok, 11.2, 14.0)      # 검출 하나만 걸친다: 2/3 투표가 안 된다
+    need(hit["opened_by"] == "x" and abs(hit["latency"] - 2.5) < 1e-6 and miss["opened_by"] == "" and one["opened_by"] == ""
+         and A.item_result(cfg, rules, tt, {"x": z}, ok, 100.0, 110.0) is None, f"항목 채점 {hit} {miss} {one}")
+    return (f"잡음 대역 {s0['band']:.1f}dBFS(기대 {exp_band:.1f}), 험 -60dBFS 측정, 펄스 {s2['pulse']:.0f}회/초, "
+            f"극성 [같음, ?, 반대, 같음], 시간표 {t0:.2f}초 (점수 {score:.2f}, 다른 무늬 {score_o:.2f}), 항목 채점 3가지")
 
 
 # ---------------------------------------------------------------- 실행
