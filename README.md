@@ -32,6 +32,7 @@ manner/
     ├── selfcheck.py     판정 경로 자체 점검 (24개 항목, 8초)
     ├── array_check.py   4채널 점검 ★ 차동 회로 / TDOA / 탐지를 녹음 한 번으로 (마이크 하나는 mic_check.py)
     ├── make_playlist.py 시연 환경 보정용 재생 목록 (휴대폰으로 트는 소리 묶음 + 시간표)
+    ├── demo_view.py     시연 화면 ★ 보드가 낸 판정 / TDOA 위치 / 마스킹 상태를 노트북에 그린다 (받기 전용)
     ├── data/            (git 에 없음. 라벨 CSV 와 출처 표기만 예외로 추적)
     │   ├── raw/{fart, not_fart}   원본 녹음 (대체 불가)
     │   ├── raw/{urine_sim, urine_real}   Deusto 모의 배뇨음 / Freesound 실제 소변 녹음
@@ -241,6 +242,38 @@ python mic_check.py --port COM6 --jack 2 --gui         # 채널 하나를 그래
 
 `live_demo.py` 의 예전 옵션 `--thr / --on-thr / --off-thr / --model` 은 없어졌다. 임계값과 모델은 `product_gate.json` 에서 정한다.
 의존 패키지는 `detector/requirements.txt` (scikit-learn 은 1.6.1 고정: 저장된 모델과 맞춰야 한다).
+
+### 시연 화면 (detector/demo_view.py)
+
+시연 펌웨어(`firmware/`, 모드 `urine_garden`. [H7_DEMO.md](H7_DEMO.md))는 소리 판정, TDOA 위치 계산, 정원음 재생을 보드 안에서 한다.
+`demo_view.py` 는 보드가 USB 로 내보내는 글줄(SD1 / DET / ACT)을 받아 노트북 화면에 그린다. 판정, 모델 점수, 위치,
+스피커 출력은 보드가 낸 값 그대로다. PC 가 하는 것은 점수를 확률(%)로 바꾸는 것과 '확인 중 n/3', 정원음의 남은 시간을 세는 것뿐이다.
+
+```bash
+cd detector
+python demo_view.py                          # 보드를 찾아서 연결 (Arduino 장치가 없으면 COM6)
+python demo_view.py --port COM6 --full       # 전체 화면 (F11 로 바꾼다)
+python demo_view.py --port COM6 --name demo1 # 보면서 받은 글줄을 data/rim/demo1.txt 에 남긴다
+python demo_view.py --replay data/rim/demo1.txt --speed 4   # 남긴 기록을 4배로 다시 본다
+python demo_view.py --sim                    # 보드 없이 화면 연습 (모의 신호. 측정이 아니다)
+python demo_view.py --port COM6 --text       # 그래프 없이 글로만
+```
+
+화면의 위 왼쪽은 위에서 본 부스(의자 쪽이 위)다. 보드가 위치를 확정하면 노란 점을 찍고, 그 창에서 가장 크게 들린 마이크를 흰색으로
+키운다. 위 오른쪽은 지금 상태(듣는 중 / 소변 확인 중 n/3 / 마스킹 재생 중 / 방귀 감지)와 소변 / 방귀 확률(흰 선이 보드의 임계값),
+소리 크기다. 아래는 최근 60초의 소리 크기, 소변 / 방귀 판정, 스피커 출력, 위치 확정이다.
+필요한 패키지는 `pyserial`, `pyqtgraph`, `PyQt5` (`--text` 는 `pyserial` 만). 창은 1024x640 보다 작게 줄지 않는다:
+화면이 작은 노트북에서는 `--full` 로 본다.
+
+- **받기 전용이다.** 보드로는 아무것도 보내지 않는다. 이 펌웨어는 `X` / `L` / `H` / `U` / `M` 같은 명령을 받으면 시연 모드에서
+  빠져나온다. 그래서 `mcu_sound.py` 같은 예전 도구를 시연 보드에 돌리면 안 된다 (`X` 와 `L` 을 보낸다).
+  화면에 아무것도 오지 않으면 보드의 RESET 을 **한 번** 누른다 (두 번 빠르게 누르면 부트로더로 들어간다).
+- **위치는 드물게 나온다.** 보드는 네 마이크 여섯 쌍이 모두 기준을 넘을 때만 위치를 낸다 (`firmware/lib/MannerSound/src/MannerTdoa.cpp`).
+  2026-11-18 부스 기록 두 개(812창)에서는 한 번도 확정하지 못했다. '위치 미확정'일 때 보이는 '가장 크게 들린 마이크'는
+  분류기에 들어간 채널이지 위치가 아니다. PC 에서 계산한 위치는 원본 4채널을 받는 `array_check.py --gui` 가 보여 준다 (다른 펌웨어가 필요하다).
+- **정원음이 나가는 동안에는 판정이 없다.** 보드는 재생 20초와 그 뒤 0.25초의 마이크 입력을 버리고 새 1초 창을 다시 채운다.
+  그래서 정원음이 끝나고 약 1.5초 뒤에 판정 줄이 다시 온다 (재생 중에는 화면에 남은 시간이 나온다).
+- 소변은 세 창(0.5초 간격)이 이어서 임계값을 넘어야 감지다. 방귀는 한 창이면 감지지만 이 펌웨어는 방귀에 정원음을 틀지 않는다.
 
 ### 하드웨어 (firmware/)
 

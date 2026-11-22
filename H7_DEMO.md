@@ -13,6 +13,13 @@
 
 **마지막으로 보드에서 확인한 상태**는 `mode=urine_garden`, `garden_listening=1`, `fault=0`이었다. 업로드 후 관찰한 45초 동안 검출 횟수와 재생 프레임은 모두 0이었다. 이 버전에서 실제 소변 감지 직후 스피커로 정원음이 들리는지는 다음 시연에서 확인할 항목이다. 이전 수동 시험에서는 같은 레벨의 정원음이 마이크에 잡혔다. [내장 음원 검증](firmware/validation/garden_asset.json) · [기존 수음 데이터로 확인한 소변 판정](firmware/validation/detector_replay.json)
 
+**보드가 무엇을 판정했는지 노트북에서 보려면** `detector/demo_view.py`를 쓴다. 보드가 USB로 내보내는 판정 줄을 받아 부스 평면도(TDOA 위치), 소변·방귀 확률, 정원음 재생 상태를 그린다. 보드로는 아무것도 보내지 않으므로 시연 중에 켜 두어도 된다. `mcu_sound.py` 같은 예전 PC 도구는 `X`·`L` 명령을 보내 보드를 시연 모드에서 빼내므로 이 펌웨어에는 쓰지 않는다. 화면에 아무것도 오지 않으면 H7의 RESET을 한 번만 누른다.
+
+```powershell
+$python = "$env:USERPROFILE\.venvs\manner\Scripts\python.exe"
+& $python .\detector\demo_view.py --port COM6
+```
+
 ## ANC를 다시 시도할 때
 
 네 마이크는 부스 안에서 `J1  J4`가 뒤쪽, `J2  J3`가 문 쪽인 1 m 정사각형이었다. 휴대폰 음원은 중앙에 두었다. 아래 두 ANC 방식은 사용하는 기준 마이크와 보정값이 다르다.

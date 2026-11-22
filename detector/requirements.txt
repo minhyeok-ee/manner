@@ -14,6 +14,10 @@ av==18.1.0          # label_urine.py: m4a 읽기
 pillow==12.3.0      # label_urine.py: 스펙트로그램 이미지
 matplotlib==3.11.2
 
+# demo_view.py (시연 화면) 는 아래 둘이면 된다 (위의 분석용 패키지는 필요 없다):
+#   pyserial                       보드가 내보내는 판정 줄 받기
+#   pyqtgraph + PyQt5              화면 (--text 로 글만 보면 필요 없다)
+#
 # live_demo.py (실시간 데모) 만 필요. 보드와 화면이 있는 PC 에서 설치:
 #   pyserial                       보드에서 4채널 스트림 받기
 #   pyqtgraph + PyQt (또는 PySide)  화면
