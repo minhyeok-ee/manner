@@ -1,0 +1,146 @@
+{
+  "stamp": "20261130_181143",
+  "file": "speaker_path_20261130_181143.npz",
+  "sha256": "984560526e0b8734b3e1457292716778959fa5e311d668e5709e4cc6dea5bfca",
+  "native_fs": 52083,
+  "rate": 13020.75,
+  "n_fft": 4096,
+  "ref_channel": 4,
+  "error_channel": 2,
+  "probe": {
+    "peak": 3000,
+    "lo": 100.0,
+    "hi": 1500.0,
+    "bins": 440,
+    "rms": 2019.91,
+    "crest": 1.4852,
+    "seconds": 13.8914,
+    "periods": 44
+  },
+  "periods_used": 41,
+  "rms": {
+    "command": 1976.04,
+    "error": 572.82,
+    "ref": 796.84,
+    "noise_error": 40.92,
+    "noise_ref": 52.42
+  },
+  "bands": [
+    {
+      "lo": 100,
+      "hi": 160,
+      "bins": 19,
+      "g_error": 0.0211912,
+      "g_error_db": -33.48,
+      "g_ref": 0.0221541,
+      "g_ref_db": -33.09,
+      "snr_error_db": 15.06,
+      "snr_ref_db": 12.95
+    },
+    {
+      "lo": 160,
+      "hi": 250,
+      "bins": 28,
+      "g_error": 0.0366345,
+      "g_error_db": -28.72,
+      "g_ref": 0.0380656,
+      "g_ref_db": -28.39,
+      "snr_error_db": 20.86,
+      "snr_ref_db": 17.89
+    },
+    {
+      "lo": 250,
+      "hi": 350,
+      "bins": 32,
+      "g_error": 0.035033,
+      "g_error_db": -29.11,
+      "g_ref": 0.040978,
+      "g_ref_db": -27.75,
+      "snr_error_db": 15.0,
+      "snr_ref_db": 16.49
+    },
+    {
+      "lo": 350,
+      "hi": 500,
+      "bins": 47,
+      "g_error": 0.0898199,
+      "g_error_db": -20.93,
+      "g_ref": 0.0607385,
+      "g_ref_db": -24.33,
+      "snr_error_db": 25.1,
+      "snr_ref_db": 20.32
+    },
+    {
+      "lo": 500,
+      "hi": 700,
+      "bins": 63,
+      "g_error": 0.163383,
+      "g_error_db": -15.74,
+      "g_ref": 0.109755,
+      "g_ref_db": -19.19,
+      "snr_error_db": 32.8,
+      "snr_ref_db": 26.11
+    },
+    {
+      "lo": 700,
+      "hi": 1000,
+      "bins": 94,
+      "g_error": 0.198259,
+      "g_error_db": -14.06,
+      "g_ref": 0.194402,
+      "g_ref_db": -14.23,
+      "snr_error_db": 37.53,
+      "snr_ref_db": 36.12
+    },
+    {
+      "lo": 1000,
+      "hi": 1500,
+      "bins": 157,
+      "g_error": 0.455821,
+      "g_error_db": -6.82,
+      "g_ref": 0.668133,
+      "g_ref_db": -3.5,
+      "snr_error_db": 44.72,
+      "snr_ref_db": 46.05
+    }
+  ],
+  "cancel_band_snr_db": {
+    "error": 25.03,
+    "ref": 20.94
+  },
+  "j4_taps": {
+    "first": 24,
+    "end": 768,
+    "truncation_error": 0.18386
+  },
+  "checks": {
+    "command_check_db": -72.465,
+    "index_fraction": 0.0,
+    "distortion_error_db": -49.244,
+    "distortion_ref_db": -49.933,
+    "command_peak": 2960.0,
+    "error_peak": 2670.0,
+    "ref_peak": 4663.0
+  },
+  "warnings": [],
+  "board": {
+    "port": "COM6",
+    "rows": 180876,
+    "crc32": "6f137aa8",
+    "play_seconds": 13.891,
+    "kt": {
+      "count": 189192,
+      "first": 33347200,
+      "stride": 4,
+      "delay": 96,
+      "bytes": 12
+    },
+    "trace_sha256": "6f6327a4202cbcb26ec8304244c514faf20da20d1434111194280588889652a7"
+  },
+  "note": "Speaker path measured with an open-loop multisine (KNP). g_error / g_ref: command row -> mic row (both averaged over native frames 4k..4k+3). Valid only for this layout and this amplifier volume.",
+  "trace": {
+    "file": "speaker_path_20261130_181143.trace",
+    "rows": 189192,
+    "sha256": "6f6327a4202cbcb26ec8304244c514faf20da20d1434111194280588889652a7"
+  }
+}

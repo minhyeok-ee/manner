@@ -1,0 +1,106 @@
+{
+  "schema": "declared-known-source-adaptive-v2",
+  "known_file": "02_urine_B.mp3",
+  "reference_audio_sha256": "616f9475900f91d630d04c21d637a3b97a5b27b104c971bd7cd8ff6275a0ff65",
+  "native_fs": 52083,
+  "divisor": 4,
+  "columns": [
+    "ref_off",
+    "ref_correction",
+    "dac",
+    "error_correction"
+  ],
+  "digital_delay_frames": 96,
+  "reference_channel": 4,
+  "target_channel": 2,
+  "frames": 208332,
+  "reference_decimation": "4-sample causal boxcar ending on native ADC frame 4k",
+  "captured_interval_source_seconds": [
+    1.5,
+    14.5
+  ],
+  "trained_interval_source_seconds": [
+    1.5,
+    8.00000310005834
+  ],
+  "playback_interval_source_seconds": [
+    0,
+    16.0
+  ],
+  "peak_drive_counts": 3767,
+  "is_untreated_known_file": true,
+  "diagnostics": {
+    "source_clock_ppm": 1,
+    "anchor": {
+      "1": {
+        "target_repeatability_db": 5.212282527588651,
+        "pickup_relative_db": -8.80781688599717,
+        "independent_pickup_error_relative_db": -27.975567861300405
+      },
+      "4": {
+        "target_repeatability_db": 4.967617662784108,
+        "pickup_relative_db": -8.906543985823603,
+        "independent_pickup_error_relative_db": -25.933222496135087
+      }
+    }
+  },
+  "sha256": "07896f5e6e7f466dcc56e5e8c0743217813a0aedde6225383bd8636471b30fd9",
+  "acoustic_provenance": {
+    "primary_selected": "C:\\Users\\sinda\\OneDrive\\문서\\ChatGPT\\켑스톤\\output\\UrineANC\\B_sync_check_20261119_182245_821134\\anc\\primary_B.wav",
+    "primary_selected_sha256": "e82a7f25b4fe57acd14f579244362d7fb7803b29215cb31194e6b9372aa78a5b",
+    "primary_selected_sidecar_sha256": "106630b2b07009f20348eec008502af1533d9d651cdf9491cc3ca76d844fbca7",
+    "primary_source": "C:\\Users\\sinda\\OneDrive\\문서\\ChatGPT\\켑스톤\\output\\UrineANC\\B_sync_check_20261119_182245_821134\\raw\\primary_0001.wav",
+    "primary_source_sha256": "20592b799a4bf0b1ddffe77f4965f2e06e4c1de1438a0153918d6281f4bff088",
+    "primary_source_sidecar_sha256": "475d82546b66c4c94bd9cbc5a53a57d92b4154b0531561a1f12bdc145d89d666",
+    "reference_audio": "C:\\Users\\sinda\\OneDrive\\문서\\ChatGPT\\켑스톤\\output\\PhoneDemo\\02_urine_B.mp3",
+    "alignment_method": "waveform",
+    "secondary": "C:\\Users\\sinda\\OneDrive\\문서\\ChatGPT\\켑스톤\\output\\UrineANC\\known_B\\J2_session_1119_170933\\secondary.wav",
+    "secondary_sha256": "2b4b12ca651de5e746efea0c5f900bfc46944f0c473c3d1a06455274bd2b02cf",
+    "secondary_sidecar_sha256": "971f995afd92b4cbf04c61060af76cfca03ff4f18e5d63f78d9d227fa0368c09"
+  },
+  "reference_refinement": {
+    "training_seconds": 2,
+    "first_source_seconds": 3.0724465636580076,
+    "taps": 257,
+    "ridge_relative": 0.005,
+    "new_replay_weight": 0.5,
+    "centered_filter": true,
+    "held_back_seconds": 4.359042297870706,
+    "reference_median_corr_before": 0.3399537950124232,
+    "reference_median_corr_after": 0.6230102107925509,
+    "raw_reference_peak": 712,
+    "blended_reference_peak": 574,
+    "initial_profile": "C:\\Users\\sinda\\OneDrive\\문서\\ChatGPT\\켑스톤\\output\\UrineANC\\B_sync_check_20261119_182245_821134\\anc\\B_matched.json",
+    "initial_pcm_sha256": "edd7c906e4d0994dd432783961cc1999418b45463a9338d7b73b18d8c4b93625",
+    "silent_trace": "C:\\Users\\sinda\\OneDrive\\문서\\ChatGPT\\켑스톤\\output\\UrineANC\\B_sync_check_20261119_182245_821134\\anc\\ON_20261119_183529_887616\\on.trace",
+    "trace_sha256": "bd7a62285e8398009887208265755b1779038e0415244a2401ae164220a7dbcc",
+    "trace_sidecar_sha256": "a44a6e31fb5bc095973ad62ea54b03cb1c2c791a07279e7efdab9c58cdeb29f0",
+    "note": "Timing-reference change only. Physical attenuation requires another replay."
+  },
+  "tracking_mode": "j4_band_spill_v1",
+  "tracking_calibration": {
+    "source_pcm_sha256": "c80c82d20908f4805ab0f487628f04ffa07036e02b1d7efe77c75b82843ea992",
+    "band_hz": [
+      150,
+      900
+    ],
+    "filter": "causal Butterworth order 2 bandpass, float32 SOS",
+    "first_tap": 24,
+    "tap_end": 768,
+    "relative_band_truncation_error": 0.019516340464639372,
+    "calibration_half": 0,
+    "crc32": "d3892f85"
+  },
+  "hybrid": {
+    "source_profile": "B_tracking150_900.json",
+    "source_pcm_sha256": "4af4d26a1275ef31caabc1658d65ac4d41917006f8bf67afc18ccd522d62f6bb",
+    "lowpass_hz": 750.0,
+    "lowpass": "scipy.signal.butter(4, cutoff, fs=13020.75) + sosfiltfilt (zero phase, -6 dB at cutoff)",
+    "filtered_columns": [
+      "dac",
+      "ref_correction"
+    ],
+    "crc32": "01dcf193",
+    "note": "ANC output band-limited for the hybrid test (KNH). Tracking calibration (J4 taps) is unchanged."
+  }
+}
