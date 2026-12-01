@@ -1,0 +1,9 @@
+# 시연 (detector/demo_scope.py + firmware_anc/trial/run_takes_anc.py) 을 돌리는 PC 에 설치한다. Python 3.11 에서 확인.
+#   py -3.11 -m venv %USERPROFILE%\.venvs\manner
+#   %USERPROFILE%\.venvs\manner\Scripts\python.exe -m pip install -r requirements-demo.txt
+# 2026-11-30 에 시연을 돌린 PC 의 버전 그대로다.
+-r detector/requirements.txt
+pyserial==3.5
+pyqtgraph==0.14.0
+PyQt5==5.15.11
+sounddevice==0.5.6
