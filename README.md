@@ -19,18 +19,21 @@
 **처음 한 번 (PC 마다):** Python 3.11 을 깔고, 저장소를 받은 폴더에서
 
 ```
-py -3.11 -m venv %USERPROFILE%\.venvs\manner
-%USERPROFILE%\.venvs\manner\Scripts\python.exe -m pip install -r requirements-demo.txt
+py -3.11 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements-demo.txt
 ```
+
+(cmd 와 PowerShell 어느 쪽에서 쳐도 된다. 가상 환경이 이미 다른 곳에 있으면 아래의 `..\.venv\Scripts\python.exe` 자리에 그 python 을 쓴다.)
 
 **시연 화면:** 보드를 USB 로 꽂고 (장치 관리자의 "USB 직렬 장치(COMx)" 가 포트 이름이다)
 
 ```
 cd detector
-%USERPROFILE%\.venvs\manner\Scripts\python.exe demo_scope.py --port COM6 --mask-clip nature_mask_low3.json --mask-db 6.1 --cancel-at-lock --hold 2 --simple --record
+..\.venv\Scripts\python.exe demo_scope.py --port COM6 --mask-clip nature_mask_low3.json --mask-db 6.1 --cancel-at-lock --hold 2 --simple --record
 ```
 
-같은 일을 하는 실행 파일: 저장소 맨 위의 `demo.bat` (포트가 다르면 `demo.bat COM7`).
+같은 일을 하는 실행 파일: 저장소 맨 위에서 `.\demo.bat` (포트가 다르면 `.\demo.bat COM7`). 가상 환경은 `%USERPROFILE%\.venvs\manner`,
+저장소의 `.venv`, PATH 의 python 순서로 찾는다.
 15 ~ 25초 동안 "보드 준비 중" 이 뜬 뒤 "소변음 찾는 중" 이 되면 준비 끝이다. 시연 음원 묶음의 `02_urine_B.mp3` 를
 음원 스피커로 틀면 보드가 찾아서 마스킹 음을 내고 700 Hz 아래를 상쇄한다 (음원 파일은 깃에 없다: 팀 묶음 `manner_demo_audio` 의 것).
 
@@ -43,10 +46,10 @@ cd detector
 
 ```
 cd firmware_anc\trial
-%USERPROFILE%\.venvs\manner\Scripts\python.exe run_takes_anc.py --listen --q actual
+..\..\.venv\Scripts\python.exe run_takes_anc.py --listen --q actual
 ```
 
-(= `demo_setup.bat`) 스피커에서 14초 동안 시험음이 난 뒤, 안내에 따라 `02_urine_B.mp3` 를 한 번 튼다. 그 뒤로는 아무것도 움직이지 않는다.
+(= `.\demo_setup.bat`) 스피커에서 14초 동안 시험음이 난 뒤, 안내에 따라 `02_urine_B.mp3` 를 한 번 튼다. 그 뒤로는 아무것도 움직이지 않는다.
 깃에 들어 있는 `B_takes700.*`, `speaker_path.*` 는 2026-11-30 저녁의 부스에서 만든 것이다: 설정을 다시 돌리면 그 파일들이 바뀐다.
 
 **안 될 때**
