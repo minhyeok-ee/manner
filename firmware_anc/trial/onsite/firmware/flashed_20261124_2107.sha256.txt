@@ -1,0 +1,6 @@
+b0ccc9e141eb87593aae5ff551eefcb908f2f5a6ed2c2caab18be9130dacf6c3  flashed_20261124_2107.bin
+
+크기 747,256 바이트. 2026-11-24 20:19 에 빌드해 21:07 에 보드에 올린 firmware_anc (env sound_detect) 의 이미지다.
+PowerShell 에서 확인: (Get-FileHash -Algorithm SHA256 flashed_20261124_2107.bin).Hash   -> 위의 값 (대문자로 나온다)
+견줄 값: firmware_anc\.pio\build\sound_detect\firmware.bin 은 2026-11-25 04:10 의 새 이미지다 (747,496 바이트,
+sha256 863fb6978bc320ee48efaf32759e6ca273c1958691230ee06812b442b38ecb37. 보드에서 돌려 본 적이 없다).

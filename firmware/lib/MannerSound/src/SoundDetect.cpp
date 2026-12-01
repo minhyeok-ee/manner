@@ -2,11 +2,16 @@
 #include "MannerFeatures.h"
 #include "MannerTdoa.h"
 #include "manner_model.h"
+#include "MannerYield.h"
 #include <math.h>
 #include <string.h>
 #ifdef ARDUINO
 #include <Arduino.h>
 #include <SDRAM.h>
+#endif
+
+#ifdef MANNER_YIELD
+void (*mannerYieldHook)() = nullptr;
 #endif
 
 namespace sounddetect {
@@ -164,6 +169,7 @@ bool poll(Result& out) {
         remainder += rate;
         position += remainder / modelRate;
         remainder %= modelRate;
+        if ((i & 255U) == 255U) mannerYield();
     }
     if (energy16 >= modelRate * 1.e-8 && peak > 0) {
         const float scale = 0.95f / peak;
@@ -176,12 +182,15 @@ bool poll(Result& out) {
 #ifdef ARDUINO
         out.featuresUs = micros() - started - out.preprocessUs;
 #endif
+        mannerYield();
         if (extracted && mannerModelScores(features, &urine, &fart)) {
             out.valid = true;
             out.urineLogit = float(urine);
             out.fartLogit = float(fart);
+            mannerYield();
             const int16_t *planes[4] = {history[0],history[1],history[2],history[3]};
             const auto location = mannertdoa::locate(planes, capacity, start, rate, useZoneVeto);
+            mannerYield();
             out.localized = location.valid && location.reliable;
             out.tdoaConfidence = location.confidence;
             if (out.localized) {

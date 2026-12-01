@@ -1,0 +1,5 @@
+2c07a09fa8c25f6f7ff1f53c304d50e00e5f152b5a415c809b11ebc7ab830133 *trial/onsite/firmware/built_20261130c.bin
+
+크기 749,728 바이트. 2026-11-30 18:00 에 빌드해 보드에 올린 firmware_anc (env sound_detect) 의 이미지다.
+이어 가기 (KH) + 스피커 끄기 / 켜기 (KS) + SDRAM 읽기 파이프 지연 1 + 클립 확인의 두 번 읽기 + 진단 명령 KR / KCP.
+CHECKLIST.md 부록 D, E. 지금 보드에 올라가 있는 이미지다. 소리 없는 점검은 통과했다. 소리를 틀어서는 아직 보지 않았다.

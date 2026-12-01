@@ -6,6 +6,8 @@ static bool soundReceivingKnownData();
 static void soundReadKnownData();
 static bool soundSendingKnownData();
 static void soundSendKnownData();
+static void soundSendText();
+static bool soundTextPending();
 #endif
 static_assert(MASK_HALF_FRAMES == 32, "ANC timing assumes 32 stereo frames per half");
 static constexpr unsigned ancDelayTarget = 96;
@@ -47,6 +49,18 @@ static constexpr unsigned ancWireBatchBlocks = 8;
 static uint8_t ancPending[ancWireBatchBlocks * MASK_HALF_FRAMES * FRAME_BYTES];
 static_assert(sizeof(ancPending) % 512U == 0, "Raw USB batches must have no short packet tail");
 static unsigned ancPendingPos = 0, ancPendingSize = 0;
+// PV (화면용 스트림): P 와 같은 무음 수음이지만 보낼 때 두 프레임을 평균해 절반(26 kHz)만 보낸다.
+// 이 빌드의 USB 는 원본 전부(625 kB/s)를 실시간의 82% 로만 내보내 노트북 화면이 점점 밀렸다 (2026-11-23).
+// 수음, 필터, DAC 는 그대로다: 바뀌는 것은 전경에서 프레임을 싸는 이 한 곳뿐이다.
+static bool ancViewStream = false;
+// LV: 보드가 판정하고 스피커를 내는 동안(로컬 모드)에도 화면용 스트림을 보낸다.
+// 판정 글줄(SD1 / DET / ACT)과 프레임이 한 통로를 같이 쓴다: 글줄은 프레임 묶음 사이에만 끼운다.
+// KNV / KNVE (알려진 음원의 상쇄 + 마스킹을 내면서 화면용 스트림을 보낸다)도 이 표시를 켠다.
+static volatile bool ancViewLocal = false;
+// 연결이 끊긴 것을 봤다 (오디오 인터럽트가 0.6 ms 마다 본다): 전경 루프가 보기 전에 다시 이어졌어도 정리하게 한다.
+// ancTxReopened = 그 끊김에 대해 송신 통로를 이미 다시 열었다 (판정 계산 도중에는 mannerYield 쪽이 먼저 연다).
+static volatile bool ancSawDisconnect = false;
+static volatile bool ancTxReopened = false;
 static AncPhaseGuard ancPhase;
 static uint32_t ancLastFillCycles = 0, ancFrameCycles = 0;
 static bool ancHaveFillCycles = false;
@@ -167,9 +181,18 @@ static void ancFill(unsigned halfIndex) {
     // The foreground consumes finished blocks. If USB falls behind, sequence
     // numbers still represent real acquisition time; local control continues.
     AncWireBlock *out = nullptr;
-    if (anc.mode != AncOutput::Idle
+    {
+        // 끊기는 순간을 놓치지 않는다: 전경 루프는 판정 계산(0.3초) 동안 연결 상태를 보지 못한다.
+        static bool hostWasConnected = false;
+        const bool hostConnected = _SerialUSB.connected();
+        if (hostWasConnected && !hostConnected) ancSawDisconnect = true;
+        hostWasConnected = hostConnected;
+    }
+    // KNV / KNVE (알려진 음원 + 화면용 스트림)는 Idle 인 채로 스트림을 낸다: 그때는 ancViewLocal 이 켜져 있다.
+    // 다른 모드에서는 ancViewLocal 이 LV(Run) 에서만 참이므로 이 조건의 값은 지금까지와 같다.
+    if ((anc.mode != AncOutput::Idle || ancViewLocal)
 #ifdef SOUND_DETECT
-        && !soundLocalMode
+        && (!soundLocalMode || ancViewLocal)
 #endif
         && ancWrite - ancRead < ancQueueBlocks) {
         out = &ancQueue[ancWrite % ancQueueBlocks];
@@ -253,9 +276,17 @@ static void ancResetQueue() {
     ancRead = ancWrite;
     ancPendingPos = ancPendingSize = 0;
 }
+// 화면용 표시 둘은 인터럽트를 막은 동안에 끈다: KNV / KNVE 에서는 Idle 이어도 ancViewLocal 이 참이면 고리에 블록이
+// 들어가므로, 고리를 비운 뒤에 끄면 그 사이의 인터럽트가 한 블록을 남긴다.
+// KNV / KNVE 는 고리를 앞쪽 절반(8192블록)만 쓴다: 끝날 때 원래 크기로 되돌린다 (KT 기록의 자리가 줄지 않게).
 static void ancStop() {
     NVIC_DisableIRQ(DMA1_Stream1_IRQn);
     anc.changeMode(AncOutput::Idle);
+    ancViewStream = false;
+    ancViewLocal = false;
+#ifdef SOUND_DETECT
+    ancQueueBlocks = ancQueue == ancInternalQueue ? ancInternalQueueBlocks : unsigned(ANC_RAW_SDRAM_BLOCKS);
+#endif
     ancResetQueue();
     NVIC_EnableIRQ(DMA1_Stream1_IRQn);
 #ifdef SOUND_DETECT
@@ -272,16 +303,17 @@ static bool ancNumber(const char *&p, long lo, long hi, int &n) {
     n = int(v);
     return true;
 }
+static void ancUsbCommand(const char *line);
 static void ancCommand(const char *line) {
+    if (line[0] == '!') { ancUsbCommand(line); return; }
 #ifdef SOUND_DETECT
     if (soundCommand(line)) return;
 #endif
     if (!strcmp(line, "X")) {
         ancStop();
-#ifdef SOUND_DETECT
-        // A partially transmitted local status line may have been discarded.
+        // 빈 줄을 먼저 보낸다: 보내다 만 글줄이 버려졌을 수 있고, 끊겼다가 송신 통로를 다시 연 뒤의
+        // 첫 패킷은 PC 가 버릴 수 있다 (데이터 토글이 어긋난다). 빈 줄이 그 자리를 맡는다.
         Serial.print("\n");
-#endif
         Serial.print("OK X\n"); return;
     }
     if (!strcmp(line, "?") && anc.mode == AncOutput::Idle) {
@@ -325,14 +357,16 @@ static void ancCommand(const char *line) {
     bool pro = line[0] == 'C' && ancNumber(p, 1, 4, ref) && ancNumber(p, 1, 4, error)
                && ref != error && *p == 0;
     bool run = !strcmp(line, "R") && anc.configured;
-    bool primary = !strcmp(line, "P");
+    const bool view = !strcmp(line, "PV");
+    bool primary = view || !strcmp(line, "P");
     if (!pro && !run && !primary) { Serial.print("ERR CMD\n"); return; }
     NVIC_DisableIRQ(DMA1_Stream1_IRQn);
     ancResetQueue();
+    ancViewStream = view;
     if (pro) anc.setProbe(ref - 1, error - 1);
     else anc.changeMode(run ? AncOutput::Run : AncOutput::Primary);
     NVIC_EnableIRQ(DMA1_Stream1_IRQn);
-    Serial.print(pro ? "OK C\n" : (run ? "OK R\n" : "OK P\n"));
+    Serial.print(pro ? "OK C\n" : (run ? "OK R\n" : (view ? "OK PV\n" : "OK P\n")));
 }
 
 static void ancSendAudio() {
@@ -341,24 +375,122 @@ static void ancSendAudio() {
         // partial batch: X intentionally discards it before the stop ACK.
         if (ancWrite - ancRead < ancWireBatchBlocks) return;
         __DMB();
+        // 화면용이면 한 블록(32프레임)을 16프레임으로: 일련번호는 줄인 뒤의 프레임 번호라 받는 쪽에서 이어진다.
+        // 8블록 = 1536바이트 = 512바이트 패킷 3개 (짧은 꼬리 패킷이 없다).
+        const unsigned step = ancViewStream ? 2U : 1U;
+        const unsigned perBlock = MASK_HALF_FRAMES / step;
         for (unsigned b = 0; b < ancWireBatchBlocks; ++b) {
             const AncWireBlock &block = ancQueue[ancRead % ancQueueBlocks];
-            for (unsigned i = 0; i < MASK_HALF_FRAMES; ++i) {
-                uint8_t *p = ancPending + FRAME_BYTES * (b * MASK_HALF_FRAMES + i);
+            for (unsigned i = 0; i < perBlock; ++i) {
+                uint8_t *p = ancPending + FRAME_BYTES * (b * perBlock + i);
                 p[0] = 0xA5; p[1] = 0x5A;
-                putLE16(p + 2, uint16_t(block.firstFrame + i));
-                for (unsigned j = 0; j < 4; ++j) putLE16(p + 4 + 2*j, uint16_t(block.pcm[i][j]));
+                if (step == 1U) {
+                    putLE16(p + 2, uint16_t(block.firstFrame + i));
+                    for (unsigned j = 0; j < 4; ++j) putLE16(p + 4 + 2*j, uint16_t(block.pcm[i][j]));
+                } else {
+                    putLE16(p + 2, uint16_t((block.firstFrame >> 1) + i));
+                    for (unsigned j = 0; j < 4; ++j) {
+                        const int32_t pair = int32_t(block.pcm[2*i][j]) + int32_t(block.pcm[2*i + 1][j]);
+                        putLE16(p + 4 + 2*j, uint16_t(int16_t(pair >> 1)));
+                    }
+                }
             }
             // Release each fully copied slot; the ISR never waits for USB.
             __DMB();
             ++ancRead;
         }
         ancPendingPos = 0;
-        ancPendingSize = sizeof(ancPending);
+        ancPendingSize = FRAME_BYTES * ancWireBatchBlocks * perBlock;
     }
     uint32_t sent = 0;
     _SerialUSB.send_nb(ancPending + ancPendingPos, ancPendingSize - ancPendingPos, &sent, true);
     ancPendingPos += sent;
+}
+
+#ifdef SOUND_DETECT
+// LV 에서 USB 로 내보내는 단 하나의 길. 전경 루프와, 판정 계산 도중의 mannerYield 가 부른다 (같은 스레드).
+// 프레임 묶음을 보내는 도중에는 글줄을 시작하지 않고, 글줄을 보내는 도중에는 묶음을 시작하지 않는다:
+// 받는 쪽은 경계에서 첫 바이트(A5 = 프레임, 그 밖 = 줄바꿈까지 글줄)만 보고 가른다.
+static void ancPumpView() {
+    if (ancPendingPos != ancPendingSize) {
+        uint32_t sent = 0;
+        _SerialUSB.send_nb(ancPending + ancPendingPos, ancPendingSize - ancPendingPos, &sent, true);
+        ancPendingPos += sent;
+        return;
+    }
+    if (soundTextPending()) { soundSendText(); return; }
+    ancSendAudio();
+}
+#endif
+
+// USB 송신 통로 되살리기.
+// 이 코어(arduino-mbed, STM32)는 터미널이 끊길 때(DTR 이 내려갈 때) 보내던 전송이 있으면 그것을 중단하는데,
+// 그 중단이 엔드포인트를 닫아 버린다 (USBPhyHw::endpoint_abort 가 HAL_PCD_EP_Close 를 부른다). 닫힌 엔드포인트는
+// USB 가 다시 구성될 때까지 열리지 않는다: 그 뒤로는 프로그램은 돌지만 PC 로 아무것도 가지 않는다 (RESET 을 눌러야 했다).
+// 스트림 도중에 포트가 닫히면 (창을 그냥 닫음, 프로그램이 죽음, X 가 처리되기 전에 닫힘) 이렇게 된다. 2026-11-23 실측:
+// P / PV / LV 모두, 닫은 뒤 다시 열면 X 와 ? 에 답이 없었다.
+// 그래서 끊긴 것을 보면 송신 엔드포인트를 지우고, 송신 FIFO 를 비우고, 같은 설정으로 다시 연다 (USB 가 구성된
+// 상태일 때만. 케이블이 빠진 경우에는 스택이 엔드포인트를 스스로 지우고 다시 만든다). 다시 연 뒤의 첫 패킷은
+// PC 가 버릴 수 있다 (데이터 토글이 어긋날 수 있다): 도구들은 X 부터 보내고, X 의 답은 빈 줄 하나를 먼저 보낸다.
+// 반드시 끊긴 직후에만 한다. PC 가 읽고 있는 도중에 (예: X 를 받았을 때) 하면 송신이 아예 죽는다
+// (2026-11-23: 그렇게 해 봤더니 수십 번 뒤에 RESET 을 눌러야 하는 상태가 됐다).
+struct AncCdcAccess : public arduino::USBSerial {
+    static void reopenTx(arduino::USBSerial &s) {
+        core_util_critical_section_enter();          // USB 인터럽트와 섞이지 않게 (기다리는 고리는 수십 us 로 묶었다)
+        if (PluggableUSBD().configured()) {
+            const usb_ep_t in = s.*(&AncCdcAccess::_bulk_in);
+            const unsigned number = in & 0x7FU;
+            USB_OTG_GlobalTypeDef *usb = USB_OTG_HS;
+            USB_OTG_INEndpointTypeDef *ep = (USB_OTG_INEndpointTypeDef *)
+                (uint32_t(usb) + USB_OTG_IN_ENDPOINT_BASE + number * USB_OTG_EP_REG_SIZE);
+            PluggableUSBD().endpoint_remove(in);     // 걸려 있던 전송을 멈추고 엔드포인트를 닫는다
+            // 송신 FIFO 를 비운다. 중단된 전송의 데이터가 FIFO 에 남아 있으면 그 뒤의 전송이 끝나지 않는다
+            // (막힌 상태에서 읽은 값: DTXFSTS 5 = 빈 자리 5워드, 정상은 129. DIEPTSIZ 는 다음 전송 5바이트에서 멈춰 있었다).
+            for (unsigned i = 0; i < 2000U && (ep->DIEPCTL & USB_OTG_DIEPCTL_EPENA); ++i) {}
+            for (unsigned i = 0; i < 2000U && !(usb->GRSTCTL & USB_OTG_GRSTCTL_AHBIDL); ++i) {}
+            usb->GRSTCTL = USB_OTG_GRSTCTL_TXFFLSH | (number << USB_OTG_GRSTCTL_TXFNUM_Pos);
+            for (unsigned i = 0; i < 2000U && (usb->GRSTCTL & USB_OTG_GRSTCTL_TXFFLSH); ++i) {}
+            PluggableUSBD().endpoint_add(in, CDC_MAX_PACKET_SIZE, USB_EP_TYPE_BULK,
+                mbed::callback(static_cast<arduino::USBCDC *>(&s), &AncCdcAccess::_send_isr));
+            s.*(&AncCdcAccess::_tx_in_progress) = false;
+            s.*(&AncCdcAccess::_tx_size) = 0;
+            s.*(&AncCdcAccess::_tx_buf) = s.*(&AncCdcAccess::_tx_buffer);
+        }
+        core_util_critical_section_exit();
+    }
+};
+
+static void ancReopenUsbTx() { AncCdcAccess::reopenTx(_SerialUSB); }
+
+// 진단: !N 은 지금의 USB 송신 상태를 잡아 둔다. !R 로 읽는다.
+static uint32_t ancUsbDiag[16];
+struct AncCdcDiag : public arduino::USBSerial {
+    static void capture(arduino::USBSerial &s, uint32_t *d) {
+        const unsigned ep = (s.*(&AncCdcDiag::_bulk_in)) & 0x7FU;
+        USB_OTG_GlobalTypeDef *usb = USB_OTG_HS;
+        const uint32_t base = uint32_t(usb);
+        USB_OTG_DeviceTypeDef *dev = (USB_OTG_DeviceTypeDef *)(base + USB_OTG_DEVICE_BASE);
+        USB_OTG_INEndpointTypeDef *in = (USB_OTG_INEndpointTypeDef *)(base + USB_OTG_IN_ENDPOINT_BASE + ep * USB_OTG_EP_REG_SIZE);
+        d[0] = 0x55AA0001u; d[1] = millis(); d[2] = ep;
+        d[3] = (uint32_t(s.*(&AncCdcDiag::_terminal_connected)) << 0) | (uint32_t(s.*(&AncCdcDiag::_tx_in_progress)) << 1) |
+               (uint32_t(s.*(&AncCdcDiag::_rx_in_progress)) << 2) | (uint32_t(PluggableUSBD().configured()) << 3);
+        d[4] = s.*(&AncCdcDiag::_tx_size);
+        d[5] = in->DIEPCTL; d[6] = in->DIEPINT; d[7] = in->DIEPTSIZ; d[8] = in->DTXFSTS;
+        d[9] = dev->DAINT; d[10] = dev->DAINTMSK; d[11] = dev->DIEPMSK; d[12] = dev->DIEPEMPMSK; d[13] = dev->DSTS;
+        d[14] = usb->GINTSTS; d[15] = usb->GINTMSK;
+    }
+};
+static void ancUsbCommand(const char *line) {
+    if (!strcmp(line, "!R")) {
+        char text[320];
+        unsigned n = snprintf(text, sizeof(text), "USBDIAG");
+        for (unsigned i = 0; i < 16; ++i) n += snprintf(text + n, sizeof(text) - n, " %08lx", (unsigned long)ancUsbDiag[i]);
+        snprintf(text + n, sizeof(text) - n, "\n");
+        Serial.print(text);
+    } else if (!strcmp(line, "!N")) {       // 지금 상태 (막히지 않았을 때 견줄 값)
+        AncCdcDiag::capture(_SerialUSB, ancUsbDiag);
+        Serial.print("OK !N\n");
+    }
 }
 
 static void serviceAncHost() {
@@ -366,17 +498,22 @@ static void serviceAncHost() {
     static char command[560];
     static unsigned length = 0;
     static bool overflow = false;
-    if (!Serial) {
-        if (wasConnected) {
+    const bool connected = Serial;
+    if (!connected || ancSawDisconnect) {
+        if (wasConnected || ancSawDisconnect) {
 #ifdef SOUND_DETECT
-            if (!soundLocalMode || anc.mode == AncOutput::Monitor) ancStop();
+            // LV 는 노트북 화면이 있어야 뜻이 있는 모드다: 끊기면 같이 끝낸다 (큐와 마스킹이 남지 않게)
+            if (!soundLocalMode || anc.mode == AncOutput::Monitor || ancViewLocal) ancStop();
 #else
             ancStop();
 #endif
             length = 0; overflow = false;
+            if (!ancTxReopened) ancReopenUsbTx();
+            ancSawDisconnect = false;
+            ancTxReopened = false;
         }
         wasConnected = false;
-        return;
+        if (!connected) return;
     }
     wasConnected = true;
 #ifdef SOUND_DETECT
@@ -398,9 +535,11 @@ static void serviceAncHost() {
             else command[length++] = char(c);
         }
     }
-    if (ancReady && !ancFault && anc.mode != AncOutput::Idle
 #ifdef SOUND_DETECT
-        && !soundLocalMode
+    // LV 는 오디오 오류가 난 뒤에도 내보낸다: 오류를 알리는 글줄이 ancPumpView 로만 나간다
+    if (soundLocalMode && ancViewLocal) ancPumpView();
+    else if (ancReady && !ancFault && anc.mode != AncOutput::Idle && !soundLocalMode) ancSendAudio();
+#else
+    if (ancReady && !ancFault && anc.mode != AncOutput::Idle) ancSendAudio();
 #endif
-    ) ancSendAudio();
 }

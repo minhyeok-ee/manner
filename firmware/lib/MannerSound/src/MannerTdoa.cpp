@@ -1,4 +1,5 @@
 #include "MannerTdoa.h"
+#include "MannerYield.h"
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -106,6 +107,7 @@ unsigned selectBlock(const int16_t *const channels[4], unsigned mask,
 
 bool channelSpectra(const int16_t *const channels[4], unsigned mask, unsigned start) {
     for (unsigned ch = 0; ch < 4; ++ch) {
+        mannerYield();                              // FFT 하나마다 (MannerYield.h)
         double sum = 0, squares = 0;
         unsigned clipped = 0;
         for (unsigned i = 0; i < windowSize; ++i) {
@@ -136,6 +138,7 @@ bool channelSpectra(const int16_t *const channels[4], unsigned mask, unsigned st
 bool pairDelays(Result &result, float &minimumPeak, float &minimumProminence) {
     minimumPeak = minimumProminence = 1.f;
     for (unsigned p = 0; p < 6; ++p) {
+        mannerYield();
         const float *a = workspace->spectra[pairs[p][0]];
         const float *b = workspace->spectra[pairs[p][1]];
         float *work = workspace->work;

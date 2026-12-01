@@ -3,6 +3,13 @@
 #include <cstdint>
 namespace j4cal {
 static constexpr uint32_t crc = 0xd3892f85u;
+// 하이브리드 시험용 표 (trial/host/make_hybrid_asset.py: 같은 표에서 스피커 출력만 저역 통과한 것).
+// J4 스피커 경로(taps)는 같은 측정이므로 그대로 쓴다. 순서대로 B_hybrid350, B_hybrid500, B_hybrid750.
+static constexpr uint32_t hybridCrc[] = {0x1f63a1f7u, 0x29a278e8u, 0x01dcf193u};
+inline bool isHybrid(uint32_t value) {
+    for (uint32_t known : hybridCrc) if (known == value) return true;
+    return false;
+}
 static constexpr unsigned frameCount = 208332;
 static constexpr unsigned firstTap = 24;
 static constexpr unsigned tapEnd = 768;

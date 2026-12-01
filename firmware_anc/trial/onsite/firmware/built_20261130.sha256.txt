@@ -1,0 +1,5 @@
+512de506455d6f883e4143907af50fd60ceadd5243e3ef7f445e77a4c2664134 *trial/onsite/firmware/built_20261130.bin
+
+크기 748,480 바이트. 2026-11-30 16:52 에 빌드해 17:15 에 보드에 올린 firmware_anc (env sound_detect) 의 이미지다
+(이어 가기 KH + 스피커 끄기 / 켜기 KS. CHECKLIST.md 부록 D). 올린 직후의 소리 없는 점검은 통과했다. 소리를 틀어서는 아직 보지 않았다.
+그 전의 이미지: flashed_20261124_2107.bin

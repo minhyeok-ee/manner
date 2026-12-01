@@ -1,5 +1,6 @@
 #include "MannerFeatures.h"
 #include "MannerFeatureTables.h"
+#include "MannerYield.h"
 #include <cmath>
 #include <cfloat>
 #include <cstring>
@@ -124,6 +125,7 @@ void moments(const float *x, unsigned n, float &mean, float &deviation) {
 void baseFeatures(const float *y, float *out) {
     float maxLogMel = -FLT_MAX;
     for (unsigned frame = 0; frame < MF_NFRAMES; ++frame) {
+        mannerYield();
         spectrum(y, frame);
         unsigned offset = 0;
         for (unsigned band = 0; band < MF_NMEL; ++band) {
@@ -278,6 +280,7 @@ void modulationFeatures(const float *y, float *out) {
         for (unsigned i = 0; i < 8; ++i) bpState[i] = mf_bp_zi[band*8+i]*y[0];
         double mean = 0.0;
         for (unsigned i = 0; i < MF_WIN; ++i) {
+            if ((i & 255U) == 0U) mannerYield();
             const double rectified = std::fabs(biquad(y[i], mf_bp_coef+20*band, bpState, 4));
             if (i == 0)
                 for (unsigned s = 0; s < 4; ++s) lpState[s] = mf_lp_zi[s]*rectified;
